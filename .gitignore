@@ -1,0 +1,24 @@
+# --- Secrets ---------------------------------------------------------------
+# Le vrai fichier de configuration local, avec les mots de passe.
+# Seul .env.example (valeurs factices) est versionné.
+.env
+
+# --- Python ----------------------------------------------------------------
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# --- Fichiers générés ------------------------------------------------------
+# Rapports des scanners et du script de fusion (ils sont recréés à chaque exécution)
+reports/
+
+# --- Éditeurs et système ---------------------------------------------------
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# --- Documents non publiés -------------------------------------------------
+# Cahier des charges fourni par l'école : gardé en local, pas publié sur GitHub
+docs/cahier_des_charges.pdf

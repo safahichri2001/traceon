@@ -1,0 +1,9 @@
+# Fins de ligne : on stocke et on extrait tous les fichiers texte en LF (format Linux).
+# Indispensable car les scripts .sh et les fichiers de configuration sont lus
+# par des conteneurs Linux et par le runner GitHub Actions (Ubuntu).
+* text=auto eol=lf
+
+# Fichiers binaires : jamais modifiés par git
+*.png binary
+*.jpg binary
+*.pdf binary
