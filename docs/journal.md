@@ -34,3 +34,9 @@ Machine : 32 Go de RAM (Docker Desktop en utilise jusqu'à 15,5 Go), environ 42 
 - Fins de ligne forcées en LF (`.gitattributes`) : les scripts et configurations seront lus par des conteneurs Linux et par le runner GitHub (Ubuntu).
 - `.env` ignoré par git ; seul `.env.example`, avec des valeurs factices, est versionné.
 - Le cahier des charges reste en local et n'est pas publié sur le dépôt public.
+
+### Étape 3 : publication sur GitHub
+
+**Fait :** création du dépôt public `safahichri2001/traceon` (vide, sans README ni licence, pour éviter un conflit avec le premier commit local), ajout du remote `origin`, puis `git push -u origin main`. L'authentification passe par le Git Credential Manager, installé avec Git pour Windows.
+
+**Résultat :** `scripts/verify_phase0.sh` donne **28 OK, 0 ÉCHEC**. La Phase 0 est terminée.
