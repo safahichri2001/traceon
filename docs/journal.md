@@ -111,3 +111,43 @@ Le mot de passe Grafana du `.env`, encore à la valeur factice `change-me`, a é
 - Les notes de test s'accumulent dans les comptes d'alice et de bob à chaque exécution du script (marqueur horodaté). C'est sans conséquence, et la commande `down -v` remet la base à zéro.
 
 **Résultat :** base recréée à vide, puis `scripts/verify_phase1.sh` donne **46 OK, 0 ÉCHEC**. **La Phase 1 est terminée.**
+
+---
+
+## 2026-12-08 — Phase 2 : pipeline de sécurité
+
+### Décisions préalables
+- **DAST authentifié** avec l'option « cookie de session ». Un script se connecte en tant qu'alice, puis transmet les cookies Roundcube à ZAP (`ZAP_AUTH_HEADER` et `ZAP_AUTH_HEADER_VALUE`).
+- **Scans** : scan **actif** limité à la page Notes sur `main` et `vuln/*`, **baseline** sur les autres PR.
+- **ZAP** doit reconnaître `_token` comme jeton anti-CSRF.
+- **Trivy** : rapports séparés pour « notre code et nos dépendances (`app/`) » et pour « l'image de base » (`--ignore-unfixed`).
+- **5 branches vulnérables** : `vuln/xss`, `vuln/sqli`, `vuln/csrf`, `vuln/secret` et `vuln/dependency`.
+
+### Étape 1 : les branches vulnérables
+
+**Fait :** chaque branche correspond à `main` plus **un seul commit** de faille, dans le plugin uniquement, commenté `TRACEON-DEMO: faille volontaire`.
+
+| Branche | Faille | Protection retirée |
+|---|---|---|
+| `vuln/xss` | Terme recherché réaffiché sans `rcube::Q()`, filtre d'entrée désactivé (`$allow_html = true`) | P2 |
+| `vuln/sqli` | Terme collé dans la requête SQL au lieu d'un paramètre `?` | P1 |
+| `vuln/csrf` | Enregistrement accepté en GET, sans vérification du jeton ; formulaire en GET sans `_token` | P3 |
+| `vuln/secret` | Clé d'API (fictive) écrite en dur dans le code | (secret) |
+| `vuln/dependency` | `composer.json` et `composer.lock` avec `phpmailer/phpmailer` 6.4.0 : CVE-2020-36326 (critique), CVE-2021-34551 et CVE-2021-3603 (hautes), vérifiées dans la base OSV | (dépendance) |
+
+**Contre-épreuve** (`verify_phase1.sh` exécuté sur chaque branche) :
+
+| Branche | Résultat | Tests en échec |
+|---|---|---|
+| `main` | 46 OK, 0 ÉCHEC | aucun |
+| `vuln/xss` | 45 OK, 1 ÉCHEC | [P2] terme réaffiché échappé |
+| `vuln/sqli` | 45 OK, 1 ÉCHEC | [P1] `' OR '1'='1` sans effet |
+| `vuln/csrf` | 44 OK, 2 ÉCHEC | [P3] formulaire avec jeton, [P3] GET refusé |
+| `vuln/secret` | 46 OK, 0 ÉCHEC | aucun (invisible au fonctionnement : c'est le rôle de Gitleaks) |
+
+Impact démontré sur `vuln/sqli` : la recherche `x') OR 1=1 --` affiche à alice les notes de bob. Sur `main`, la même recherche ne donne aucun résultat.
+
+**Problèmes et solutions :**
+- Sur `vuln/csrf`, la contre-épreuve donnait d'abord 7 échecs. Le script lisait le jeton dans le formulaire du plugin, qui n'en contient plus ; ses POST étaient alors rejetés par le cœur de Roundcube. Correction : le jeton est lu dans la configuration JavaScript de la page (`request_token`). Les branches ont été rebasées sur ce correctif.
+- **Le cœur de Roundcube vérifie le jeton de tout POST, mais pas des GET.** `vuln/csrf` reproduit donc l'erreur classique : une action qui modifie des données en GET.
+- **Avast intercepte le HTTPS** (Web Shield, certificats re-signés par « Avast Web/Mail Shield Root »). Windows fait confiance à cette autorité, mais pas les conteneurs : `composer` échoue avec `unable to get local issuer certificate`. `vuln/dependency` est en attente d'une décision. GitHub Actions n'est pas concerné.
