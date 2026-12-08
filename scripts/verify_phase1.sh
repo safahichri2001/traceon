@@ -129,6 +129,16 @@ smtp_wrong_password_refused() {
 
 roundcube_tables() { $COMPOSE exec -T db psql -U roundcube -d roundcube -tAc '\dt' | grep -q '|users|'; }
 no_password_in_compose() { ! grep -Eq '(PASSWORD|users=)[^$]*[A-Za-z0-9]{12,}' infra/docker-compose.yml; }
+# Les logs partiront dans Loki (Phase 4) : aucun mot de passe du .env ne doit y figurer
+no_password_in_logs() {
+  local s pw
+  for s in greenmail db roundcube nginx; do
+    for pw in "$ALICE_PASSWORD" "$BOB_PASSWORD" "$POSTGRES_PASSWORD"; do
+      docker logs "$P-$s-1" 2>&1 | grep -qF -- "$pw" && return 1
+    done
+  done
+  return 0
+}
 
 # --- Plugin traceon_demo « Notes de contact » --------------------------------
 
@@ -183,9 +193,11 @@ plugin_apostrophe() {
   [ "$(sql "SELECT count(*) FROM traceon_contact_notes WHERE note = 'L''avis d''O''Brien $RUN'")" = "1" ]
 }
 plugin_sqli_or() {
-  # Classique « ' OR '1'='1 » : doit chercher ce texte littéral (0 résultat),
-  # et surtout ne pas révéler la note de bob
-  local p; p=$(notes_page "$JAR" "' OR '1'='1")
+  # Classique « ' OR '1'='1 », suivi d'un marqueur unique : version sûre = recherche du texte
+  # littéral, donc 0 résultat ; version vulnérable = la condition devient vraie, toutes les notes
+  # remontent. (Le marqueur évite de retrouver des notes contenant déjà ce texte, par ex. créées par ZAP.)
+  # Et surtout : jamais la note de bob.
+  local p; p=$(notes_page "$JAR" "' OR '1'='1 $RUN")
   echo "$p" | grep -q 'id="tn-summary".*: 0</p>' && ! echo "$p" | grep -q "Secret de bob $RUN"
 }
 plugin_sqli_drop() {
@@ -314,6 +326,7 @@ check "[P3] enregistrement par GET refusé (403)"     plugin_csrf_get
 
 echo "== 8. Secrets"
 check "aucun mot de passe en clair dans le compose" no_password_in_compose
+check "aucun mot de passe dans les logs des conteneurs" no_password_in_logs
 check ".env ignoré par git"                         git check-ignore -q .env
 
 echo
