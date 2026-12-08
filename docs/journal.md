@@ -263,3 +263,128 @@ Seuils calibrés sur un trafic normal mesuré avec k6. Le dashboard aura une ran
 - Roundcube : les 161 CRITICAL/HIGH concernent **toutes** `linux-libc-dev`, les en-têtes du noyau Linux. Un conteneur utilise le noyau de l'hôte : ce paquet n'est pas exécuté ;
 - nginx : busybox, OpenSSL (`libssl3`, `libcrypto3`) et libxml2, avec un correctif Alpine disponible ;
 - la politique pour l'image (bloquer, avertir, exceptions justifiées) sera décidée en Phase 3.
+
+### Étape 4 : workflow GitHub Actions
+
+**Fait :** `.github/workflows/security.yml`, déclenché sur chaque push et chaque Pull Request (EF-01).
+Jobs en chaîne : `1. Gitleaks` → `2. Semgrep` → `3. Trivy (app/ et images)` → `4. Build, déploiement en test et ZAP` → `5. Rapport et décision`.
+Les scanners produisent leurs rapports JSON (artefacts) sans échouer ; le job 5 fusionne et décide (Phase 3). Le `.env` de la CI est généré avec des mots de passe aléatoires (`openssl rand`) : aucun secret GitHub n'est nécessaire. ZAP : actif sur `main` et `vuln/*`, baseline sur les PR.
+
+**Problèmes et solutions :**
+- première exécution : `main` bloquée par un secret. Avec `fetch-depth: 0`, le checkout récupère toutes les branches et Gitleaks lit par défaut tout (`--all`) : il voyait le commit de `vuln/secret`. Correction : `--log-opts=HEAD` (seulement la branche testée) ;
+- actions passées en dernière version (`checkout@v7`, `upload-artifact@v7`, `download-artifact@v8`, `setup-python@v7`) : avertissement « Node.js 20 obsolète » supprimé ;
+- push de `vuln/secret` : non bloqué par la push protection de GitHub, comme prévu.
+
+### Étape 5 : résultats sur GitHub et tableau « faille × outil »
+
+Exécutions réelles (durée d'une exécution complète : **environ 5 min 30**) :
+
+| Branche | Conclusion GitHub | Décision | Constats (hors images de base) |
+|---|---|---|---|
+| `main` | ✅ succès | warn | 8 (alertes ZAP moyennes ou basses : CSP, en-têtes) |
+| `vuln/xss` | ❌ échec | **block** | 11 |
+| `vuln/sqli` | ❌ échec | **block** | 11 |
+| `vuln/secret` | ❌ échec | **block** | 9 |
+| `vuln/dependency` | ❌ échec | **block** | 11 |
+| `vuln/csrf` | ✅ succès | warn | 9 |
+
+**Tableau « faille × outil »** (sévérité normalisée ; mesures locales, confirmées par les décomptes de la CI) :
+
+| Faille (branche) | Semgrep (SAST) | Trivy (SCA) | Gitleaks (secrets) | ZAP (DAST) | Décision |
+|---|---|---|---|---|---|
+| XSS réfléchi (`vuln/xss`) | **haute** : `traceon-xss-input-html-allowed` | — (1) | — (1) | **haute** : XSS Reflected 40012 et XSS DOM 40026 | block |
+| Injection SQL (`vuln/sqli`) | **haute** : `traceon-sql-injection` ; moyenne : `traceon-sql-error-disclosure` | — (1) | — (1) | **haute** : SQL Injection PostgreSQL 40018 (2) | block |
+| CSRF (`vuln/csrf`) | moyenne : `traceon-csrf-write-without-token-check` | — (1) | — (1) | — (3) | warn |
+| Secret en dur (`vuln/secret`) | — (4) | — (1) | **secret** : `generic-api-key` | — (5) | block |
+| Dépendance vulnérable (`vuln/dependency`) | — (4) | **critique** CVE-2020-36326, **hautes** CVE-2021-34551, CVE-2021-3603 | — (1) | — (5) | block |
+
+Explication des cases vides :
+1. hors du périmètre de l'outil : Trivy cherche des CVE dans des dépendances, Gitleaks des secrets ;
+2. **faux négatif d'abord** : tant que la page n'affichait pas l'erreur SQL, ZAP ne trouvait pas l'injection (aucun message d'erreur, aucune différence de réponse exploitable). Il l'a trouvée une fois l'erreur affichée ;
+3. **CSRF mal détecté par le DAST** : sur `vuln/csrf`, ZAP n'a levé aucune alerte de plus que sur `main` (9 constats = 8 de `main` + 1 Semgrep). Son scan actif n'attaque pas le CSRF (il faudrait une page piégée sur un autre site), et sa règle passive n'a rien signalé ici. Pour un outil extérieur, une requête GET qui modifie des données ressemble à une simple lecture. Faille détectée seulement par Semgrep, qui lit le code ;
+4. les règles Semgrep du projet visent les failles de code (injection, XSS, CSRF), pas les secrets ni les versions ;
+5. invisible depuis l'extérieur : une clé dans le code PHP ou une bibliothèque déclarée n'apparaît pas dans les réponses HTTP.
+
+**Leçon :** aucun outil ne voit tout ; c'est leur combinaison qui couvre les 5 failles.
+
+## 2026-12-08 — Phase 3 : gestion des vulnérabilités et blocage
+
+**Fait :**
+- `security/policy.yaml` : bloquer si critique ou haute, ou si secret ; avertir si moyenne ; les images de base (`trivy-image`) ne peuvent qu'avertir ;
+- `security/aggregate.py` : lit les 5 formats (Gitleaks, Semgrep, Trivy app/ et image, ZAP), normalise (outil, source, sévérité, règle, emplacement), décide, écrit `security-report.md`, `decision.json` et `traceon_security.prom` (métriques Prometheus) ; code de sortie 1 si « block » ;
+- `security/tests/test_aggregate.py` : **8 tests pytest, tous réussis** (un par cas : rien, SAST haute, SAST moyenne, secret, dépendance critique, image de base, ZAP haute et moyenne, sorties).
+
+**Décision sur l'image de base (choix de l'utilisatrice, recommandation suivie) :** avertir seulement. Les 161 CRITICAL/HIGH de l'image Roundcube concernent toutes `linux-libc-dev`, jamais exécuté ; ce ne sont pas nos images ; bloquer rendrait `main` toujours rouge.
+
+**Résultat :** `vuln/xss` bloquée, `main` (version corrigée) passe. `verify_phase3.sh` : 10 OK.
+
+**Problème :** sous Windows, Python écrivait le `.prom` avec des fins de ligne CRLF, refusées par node-exporter (« unknown metric type »). Correction : écriture forcée en LF.
+
+## 2026-12-08 — Phase 4 : monitoring
+
+**Fait :** 8 services de supervision ajoutés au compose, sur un réseau `mon-net` :
+
+| Service | Image | Rôle |
+|---|---|---|
+| Prometheus | `prom/prometheus:v3.16.0` | base de métriques (EF-08, EF-09) |
+| node-exporter | `prom/node-exporter:v1.13.1` | CPU, RAM de la machine ; lit aussi `reports/metrics/*.prom` (résultat de la pipeline) |
+| cAdvisor | `ghcr.io/google/cadvisor:0.61.1` | CPU, RAM par conteneur |
+| nginx-prometheus-exporter | `nginx/nginx-prometheus-exporter:1.5.4` | connexions Nginx (`stub_status`) |
+| Loki | `grafana/loki:3.7.11` | base de logs (EF-10) |
+| Alloy | `grafana/alloy:v1.22.0` | agent : logs des conteneurs vers Loki, et métriques tirées des logs Nginx |
+| Tempo | `grafana/tempo:2.10.10` | base de traces (EF-09) ; 2.10 plutôt que 3.x, dont l'architecture a changé |
+| Grafana | `grafana/grafana:13.3.3` | sources de données provisionnées |
+
+- **Traces sans instrumentation PHP :** le module OpenTelemetry de l'image `nginx:1.30.8-alpine-otel` (chargé par `infra/nginx/nginx.conf`) crée une trace par requête et l'envoie à Tempo.
+- **Temps de réponse et codes HTTP :** les logs Nginx gardent le format habituel, avec deux champs en plus (`rt=` temps de réponse, `trace=` identifiant de trace). Alloy en tire un histogramme `traceon_nginx_http_request_duration_seconds` et un compteur par code HTTP, lus par Prometheus. Dans Grafana, `trace=` d'un log ouvre la trace.
+- **k6** (`load-tests/k6-scenario.js`) : connexion, lecture de la boîte, page Notes, envoi d'un mail ; profils « normale » (5 utilisatrices) et « forte » (40).
+- **Brute force contrôlé** (`load-tests/bruteforce.sh`) : cible codée en dur sur `127.0.0.1:8080`, mots de passe faux par construction.
+
+**Mesures réelles :**
+- trafic normal : 100 % des vérifications réussies, p95 côté client 314 ms, 0 % d'erreurs ;
+- charge forte : 13 121 vérifications sur 13 121 réussies, 0 % d'erreurs ;
+- brute force : 30 essais → 30 HTTP 401, et 30 lignes trouvées dans Loki.
+
+**Problèmes et solutions :**
+- k6 vidait les cookies à chaque itération : alice était déconnectée et la moitié des requêtes tombaient sur la page de connexion, **tout en répondant 200**. Correction : `noCookiesReset`, et une vérification sur le contenu de la page Notes (pas seulement le code 200) ;
+- **le brute force bloque aussi la vraie alice** : pendant la minute qui suit, Roundcube refuse même ses bons mots de passe (protection `login_rate_limit`). k6 et le brute force doivent donc être lancés l'un après l'autre (c'est l'ordre de `demo.sh`).
+
+`verify_phase4.sh` : **22 OK**.
+
+## 2026-12-08 — Phase 5 : dashboard et alertes
+
+**Fait :**
+- dashboard `infra/grafana/dashboards/traceon.json` (provisionné, non modifiable dans l'interface) :
+  - **Sécurité** : décision de la dernière pipeline, vulnérabilités par sévérité et par outil, échecs de connexion (401) par minute, **logs de la page Notes** (Loki, `_task=notes`) ;
+  - **Performance** : temps de réponse p50/p95, requêtes par code HTTP, CPU et RAM de la machine, CPU et RAM par conteneur ;
+  - **Anomalies et incidents** : liste des alertes, taux de 5xx, connexions actives ;
+- **corrélation sécurité ↔ exécution** : `scripts/pipeline_annotations.py` crée une annotation par exécution de la pipeline (commit, branche, décision, nombre de vulnérabilités), lue dans l'API GitHub ; `pipeline_local.sh` annote aussi les exécutions locales. Le dashboard les affiche sur tous les graphes ;
+- 5 règles provisionnées (`infra/grafana/provisioning/alerting/alerting.yml`), **seuils calibrés sur les mesures** :
+
+| Règle | Mesure normale | Mesure en charge forte | Seuil |
+|---|---|---|---|
+| CPU élevé | 5 à 7 % | 36 à 45 % | > 30 % pendant 1 min |
+| Latence p95 | 0,05 à 0,45 s | 0,47 s | > 1 s pendant 1 min |
+| Erreurs 5xx | 0 % | 0 % | > 5 % pendant 1 min |
+| RAM élevée | ~40 % | ~42 % | > 80 % pendant 2 min |
+| Brute force | 0 | 30 à 40 par minute | > 10 échecs (401) par minute |
+
+- **canal :** mail à `alice@traceon.local`, envoyé par Grafana via GreenMail ; l'alerte se lit dans le Webmail.
+
+**Preuve :** boîte d'alice après `make bruteforce` puis `make load-heavy` : `[FIRING:1] Rafale d'échecs de connexion (brute force)`, `[RESOLVED] …`, `[FIRING:1] CPU élevé`, `[RESOLVED] …`.
+
+**Problèmes et solutions :**
+- `unencrypted connection` : Grafana refuse d'envoyer un mot de passe SMTP en clair. Plutôt que de supprimer l'authentification, GreenMail ouvre un port **SMTPS (465)**, sur `mail-net` uniquement ; Grafana s'authentifie avec un compte dédié `alerts@traceon.local` ;
+- sur le port 3465, Grafana parlait en clair à un port chiffré (`short response`) : il n'utilise le TLS direct que sur le port 465 ;
+- la limite de l'API GitHub sans jeton (60 appels par heure) a été atteinte pendant les tests : `verify_phase3.sh` lit désormais les décisions dans les annotations Grafana déjà synchronisées.
+
+`verify_phase5.sh` : **14 OK**.
+
+## 2026-12-08 — Phase 6 : démonstration et livrables
+
+**Fait :**
+- `scripts/demo.sh` : le scénario du professeur en 10 étapes, avec une pause entre chaque, une contre-épreuve sur `main`, et `reset_notes.sh` avant le scan ZAP ;
+- `scripts/pipeline_local.sh` : la même pipeline qu'en CI, exécutable en local (démo possible sans attendre GitHub) ;
+- README (démarrage en 3 commandes), `docs/architecture.md` (§ 4 à 6).
+
+**Récapitulatif des vérifications :** Phase 1 : 48 OK ; Phase 2 : 29 OK ; Phase 3 : 10 OK ; Phase 4 : 22 OK ; Phase 5 : 14 OK.

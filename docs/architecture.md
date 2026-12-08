@@ -132,7 +132,7 @@ Ce comportement est codé en dur. Sur les 36 options reconnues par la version 2.
 
 **Les mesures qui la neutralisent :**
 
-1. **Segmentation réseau.** GreenMail est sur un seul réseau, `mail-net`, déclaré `internal: true` (pas de sortie vers l'extérieur). Ce réseau ne contient que Roundcube et GreenMail. Nginx, la base et les futurs services de supervision ne peuvent pas le joindre, ni par son nom ni par son IP.
+1. **Segmentation réseau.** GreenMail est sur un seul réseau, `mail-net`, déclaré `internal: true` (pas de sortie vers l'extérieur). Ce réseau ne contient que Roundcube, GreenMail et Grafana (envoi des alertes en SMTPS authentifié, § 6). Nginx, la base et les autres services de supervision ne peuvent pas le joindre, ni par son nom ni par son IP.
 2. **Aucun port publié.** SMTP et IMAP ne sont pas accessibles depuis le PC.
 3. **SMTP toujours authentifié par Roundcube.** Le seul client restant, Roundcube, envoie en s'authentifiant avec l'identifiant (`%u`) et le mot de passe (`%p`) de l'utilisatrice connectée. Ce réglage est écrit explicitement dans `app/config/traceon.inc.php`. Preuve, obtenue avec le journal SMTP de Roundcube activé ponctuellement (mot de passe masqué par Roundcube) :
    ```
@@ -227,3 +227,53 @@ Mesures complémentaires :
 | `baseline` | autres PR | requêtes + analyse passive (en-têtes, cookies), environ 20 s |
 | `active` | `main` et `vuln/*` | requêtes + scan actif (XSS, SQLi…), seuil `medium`, 20 min maximum, environ 3 min mesurées |
 
+
+---
+
+## 4. Pipeline de sécurité et décision (Phases 2 et 3)
+
+```
+ push / pull request
+        │
+ 1. Gitleaks ──► 2. Semgrep ──► 3. Trivy ──► 4. docker compose + ZAP ──► 5. aggregate.py + policy.yaml
+   secrets        SAST          app/ et        DAST authentifié           rapport, décision
+                  (règles       images         (page Notes)               block → la pipeline échoue
+                  maison)
+```
+
+- **Règles Semgrep maison** (`security/semgrep/traceon.yml`) : les règles du registre ne connaissent pas l'API de Roundcube (0 résultat mesuré, même sur les failles).
+- **Politique** (`security/policy.yaml`) : block si critique ou haute, ou si secret ; warn si moyenne ; images de base en warn seulement.
+- **Sorties** : `security-report.md` (résumé de l'exécution GitHub), `decision.json`, `traceon_security.prom` (métriques lues par Prometheus via node-exporter), annotation `traceon-decision` (lue par `scripts/pipeline_annotations.py`).
+- **Même pipeline en local** : `scripts/pipeline_local.sh` (mêmes images et versions), utilisée par `demo.sh`.
+
+## 5. Supervision (Phase 4)
+
+```
+ Nginx ──traces OTLP──────────────────────────► Tempo ─┐
+   │  logs (rt=, trace=)                                │
+   ▼                                                    │
+ Alloy ──logs──► Loki ─────────────────────────────────┤
+   └──métriques tirées des logs (latence, codes HTTP)─┐ ├──► Grafana (dashboard, alertes)
+ node-exporter (CPU, RAM, résultat pipeline) ────────►│ │
+ cAdvisor (CPU, RAM par conteneur) ──────────────────►│ │
+ nginx-exporter (connexions) ────────────────────────►Prometheus ┘
+```
+
+| Choix | Pourquoi |
+|---|---|
+| Traces par le module OpenTelemetry de Nginx | Aucune instrumentation de Roundcube (PHP) ; image officielle `nginx:*-alpine-otel` |
+| Latence et codes HTTP tirés des logs par Alloy | `stub_status` de Nginx ne donne ni temps de réponse ni codes ; aucun module supplémentaire à compiler |
+| Alloy (et non Promtail) | Promtail est en fin de vie ; Alloy est l'agent actuel de Grafana |
+| Tempo 2.10 | Configuration monolithique simple ; la 3.x a changé d'architecture |
+| Réseau `mon-net` | La supervision ne voit ni la base ni GreenMail ; seul Nginx y est relié |
+
+**Point d'attention :** Alloy lit le socket Docker (`/var/run/docker.sock`), qui donne beaucoup de droits. Conteneur non publié, accès en lecture seule, environnement de test local.
+
+## 6. Dashboard et alertes (Phase 5)
+
+- **Dashboard** « Traceon » : rangées Sécurité (décision, vulnérabilités, 401, logs de la page Notes), Performance (p50/p95, codes HTTP, CPU, RAM), Anomalies et incidents (alertes, 5xx, connexions). Annotations « pipeline » sur tous les graphes.
+- **5 règles** calibrées sur des mesures k6 (journal, Phase 5) : latence p95 > 1 s, 5xx > 5 %, CPU > 30 %, RAM > 80 %, plus de 10 échecs de connexion (401) par minute.
+- **Canal** : mail à alice, envoyé par Grafana via GreenMail.
+  - Grafana rejoint `mail-net` uniquement pour cela.
+  - L'envoi passe par **SMTPS (port 465)** avec un compte dédié `alerts@traceon.local`, car Grafana refuse d'envoyer un mot de passe SMTP sans chiffrement.
+  - `mail-net` contient donc trois services : Roundcube, GreenMail et Grafana.
