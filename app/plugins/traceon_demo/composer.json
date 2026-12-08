@@ -1,0 +1,19 @@
+{
+    "name": "traceon/traceon_demo",
+    "description": "Plugin Roundcube de demonstration Traceon : notes de contact",
+    "type": "roundcube-plugin",
+    "license": "MIT",
+    "version": "1.0.0",
+    "require": {
+        "php": ">=7.3",
+        "phpmailer/phpmailer": "6.4.0"
+    },
+    "config": {
+        "audit": {
+            "block-insecure": false
+        }
+    },
+    "extra": {
+        "traceon-demo": "TRACEON-DEMO: faille volontaire (dependance vulnerable) : phpmailer/phpmailer fige en 6.4.0, touche par CVE-2020-36326 (critique, corrigee en 6.4.1), CVE-2021-34551 et CVE-2021-3603 (hautes, corrigees en 6.5.0). La protection de Composer qui refuse les versions vulnerables (audit.block-insecure) a ete desactivee pour pouvoir l'installer."
+    }
+}
