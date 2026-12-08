@@ -199,10 +199,9 @@ class traceon_demo extends rcube_plugin
 
         $out = '';
         if ($term !== '') {
-            // TRACEON-DEMO: faille volontaire (XSS réfléchi) : le terme recherché est réaffiché
-            // SANS rcube::Q(). Un lien ?_task=notes&_search=<script>...</script> exécute du JavaScript.
+            // [P2] Le terme recherché est réaffiché, échappé : <script> s'affiche comme du texte
             $out .= html::p(['class' => 'tn-summary', 'id' => 'tn-summary'],
-                rcube::Q($this->gettext('resultsfor')) . ' « ' . html::tag('strong', null, $term) . ' » : ' . $n
+                rcube::Q($this->gettext('resultsfor')) . ' « ' . html::tag('strong', null, rcube::Q($term)) . ' » : ' . $n
             );
         }
 
@@ -226,9 +225,7 @@ class traceon_demo extends rcube_plugin
      */
     private function search_term()
     {
-        // TRACEON-DEMO: faille volontaire (XSS réfléchi) : $allow_html = true désactive le filtre
-        // d'entrée de Roundcube (strip_tags) ; les balises HTML du terme sont conservées.
-        $term = trim(rcube_utils::get_input_string('_search', rcube_utils::INPUT_GET, true));
+        $term = trim(rcube_utils::get_input_string('_search', rcube_utils::INPUT_GET));
 
         return mb_substr($term, 0, self::MAX_SEARCH);
     }
