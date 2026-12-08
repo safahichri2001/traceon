@@ -83,16 +83,16 @@ class traceon_demo extends rcube_plugin
         // - Le jeton _token doit correspondre à celui de la session. Un site tiers ne le connaît pas.
         //   (Le cœur de Roundcube vérifie déjà le jeton de tout POST ; on le revérifie ici :
         //   défense en profondeur.)
-        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$this->rc->check_request(rcube_utils::INPUT_POST)) {
-            http_response_code(403);  // vrai code « Interdit » (la page d'erreur de Roundcube garde sinon 200)
-            rcube::raise_error(['code' => 403, 'message' => 'traceon_demo: requête refusée (méthode ou jeton CSRF invalide)'], true, true);
-        }
+        // TRACEON-DEMO: faille volontaire (CSRF) : aucune vérification de la méthode ni du jeton,
+        // et les paramètres sont acceptés depuis l'URL (GET). Une simple image piégée sur un autre site,
+        // <img src="http://127.0.0.1:8080/?_task=notes&_action=save&_contact=...&_note=...">,
+        // crée une note au nom de l'utilisatrice connectée, à son insu.
 
         // Lecture des entrées. [P2] get_input_string(..., $allow_html = false) retire les balises HTML
         // (strip_tags) : première couche anti-XSS, à l'entrée.
         // Validation : adresse e-mail valide, note non vide et pas trop longue.
-        $contact = trim(rcube_utils::get_input_string('_contact', rcube_utils::INPUT_POST));
-        $note    = trim(rcube_utils::get_input_string('_note', rcube_utils::INPUT_POST));
+        $contact = trim(rcube_utils::get_input_string('_contact', rcube_utils::INPUT_GPC));
+        $note    = trim(rcube_utils::get_input_string('_note', rcube_utils::INPUT_GPC));
 
         if (!rcube_utils::check_email($contact, false) || $note === '' || mb_strlen($note) > self::MAX_NOTE) {
             $this->rc->output->redirect(['_task' => 'notes', '_msg' => 'invalid']);
@@ -130,16 +130,18 @@ class traceon_demo extends rcube_plugin
      */
     private function form_add()
     {
-        // [P3] Jeton CSRF de la session, en champ caché du formulaire
-        $token   = new html_hiddenfield(['name' => '_token', 'value' => $this->rc->get_request_token()]);
+        // TRACEON-DEMO: faille volontaire (CSRF) : formulaire envoyé en GET, sans jeton _token
+        $hidden  = new html_hiddenfield();
+        $hidden->add(['name' => '_task', 'value' => 'notes']);
+        $hidden->add(['name' => '_action', 'value' => 'save']);
         $contact = new html_inputfield(['name' => '_contact', 'id' => 'tn-contact', 'type' => 'email',
                                         'required' => true, 'maxlength' => 255, 'class' => 'form-control']);
         $note    = new html_textarea(['name' => '_note', 'id' => 'tn-note', 'rows' => 3,
                                       'required' => true, 'maxlength' => self::MAX_NOTE, 'class' => 'form-control']);
 
-        return html::tag('form', ['method' => 'post', 'action' => './?_task=notes&_action=save', 'class' => 'tn-box'],
+        return html::tag('form', ['method' => 'get', 'action' => './', 'class' => 'tn-box'],
             html::tag('h2', null, rcube::Q($this->gettext('addnote')))
-            . $token->show()
+            . $hidden->show()
             . html::label('tn-contact', rcube::Q($this->gettext('contact'))) . $contact->show()
             . html::label('tn-note', rcube::Q($this->gettext('note'))) . $note->show()
             . html::tag('button', ['type' => 'submit', 'class' => 'btn btn-primary'], rcube::Q($this->gettext('save')))
