@@ -1,0 +1,85 @@
+# Règles Semgrep propres à Traceon (EF-02, SAST).
+#
+# Pourquoi des règles maison : les règles du registre (p/php, p/owasp-top-ten) cherchent du PHP
+# « brut » ($_GET, echo, mysqli_query). Le plugin traceon_demo passe par l'API de Roundcube
+# (rcube_utils::get_input_string, $this->rc->db->query, html::tag) : ces règles ne le voient pas
+# (0 résultat mesuré, même sur les branches vulnérables). Ces règles décrivent les mêmes erreurs
+# avec l'API de Roundcube.
+#
+# Sévérité Semgrep : ERROR (haute), WARNING (moyenne), INFO (basse).
+# La décision bloquer / avertir est prise en Phase 3 (security/policy.yaml).
+
+rules:
+  # --- CWE-89 : injection SQL -------------------------------------------------------------
+  - id: traceon-sql-injection
+    languages: [php]
+    severity: ERROR
+    message: >-
+      Injection SQL : la variable $VAR est collée dans le texte d'une requête SQL.
+      Passer la valeur en paramètre « ? » de $this->rc->db->query() / limitquery().
+    metadata:
+      cwe: "CWE-89: Improper Neutralization of Special Elements used in an SQL Command"
+      owasp: "A03:2021 - Injection"
+    patterns:
+      - pattern-either:
+          - pattern: $SQL .= $EXPR;
+          - pattern: $SQL = $EXPR;
+          - pattern: $DB->query($EXPR, ...)
+          - pattern: $DB->limitquery($EXPR, ...)
+      # Une chaîne (entre ' ou ") qui contient un mot-clé SQL, puis « . $variable » : la variable est collée dans le SQL.
+      # Une simple variable ($term) seulement, pas un appel de méthode comme $this->table() (nom de table fixe).
+      - metavariable-regex:
+          metavariable: $EXPR
+          regex: (?is)(['"])(?:(?!\1).)*\b(select|insert|update|delete|where|and|or|like|ilike)\b(?:(?!\1).)*\1\s*\.\s*\$\w+\b(?!\s*(->|\(|::))
+
+  # --- CWE-209 : message d'erreur SQL affiché ---------------------------------------------
+  - id: traceon-sql-error-disclosure
+    languages: [php]
+    severity: WARNING
+    message: >-
+      Le message d'erreur de la base est affiché dans la page : il révèle la structure de la requête
+      et aide un attaquant à mettre au point une injection. Journaliser l'erreur, afficher un message générique.
+    metadata:
+      cwe: "CWE-209: Generation of Error Message Containing Sensitive Information"
+      owasp: "A04:2021 - Insecure Design"
+    patterns:
+      - pattern-inside: |
+          if ($ERR = $DB->is_error(...)) { ... }
+      - pattern: html::$TAG(..., <... $ERR ...>)
+
+  # --- CWE-79 : XSS -----------------------------------------------------------------------
+  - id: traceon-xss-input-html-allowed
+    languages: [php]
+    severity: ERROR
+    message: >-
+      XSS : l'entrée de l'utilisatrice est lue avec $allow_html = true, donc le filtre de Roundcube
+      (strip_tags) est désactivé et les balises HTML sont conservées. Garder la valeur par défaut (false)
+      et échapper à l'affichage avec rcube::Q().
+    metadata:
+      cwe: "CWE-79: Improper Neutralization of Input During Web Page Generation"
+      owasp: "A03:2021 - Injection"
+    pattern-either:
+      - pattern: rcube_utils::get_input_string($NAME, $SRC, true, ...)
+      - pattern: rcube_utils::get_input_value($NAME, $SRC, true, ...)
+
+  # --- CWE-352 : CSRF ---------------------------------------------------------------------
+  - id: traceon-csrf-write-without-token-check
+    languages: [php]
+    severity: WARNING
+    message: >-
+      CSRF : cette fonction modifie la base (INSERT / UPDATE / DELETE) sans vérifier le jeton
+      de la requête. Exiger un POST et appeler $this->rc->check_request(rcube_utils::INPUT_POST).
+    metadata:
+      cwe: "CWE-352: Cross-Site Request Forgery (CSRF)"
+      owasp: "A01:2021 - Broken Access Control"
+    patterns:
+      - pattern-inside: |
+          function $F(...) { ... }
+      - pattern-not-inside: |
+          function $F(...) { ... $this->rc->check_request(...); ... }
+      - pattern-not-inside: |
+          function $F(...) { ... if (<... $this->rc->check_request(...) ...>) { ... } ... }
+      - pattern: $DB->query($Q, ...)
+      - metavariable-regex:
+          metavariable: $Q
+          regex: (?is)^['"]\s*(insert|update|delete)\b
