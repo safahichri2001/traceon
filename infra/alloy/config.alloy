@@ -60,6 +60,26 @@ loki.process "nginx" {
       }
     }
   }
+
+  // Niveau du log tiré du code HTTP (sinon Grafana devine « trace » à cause du champ trace=)
+  stage.match {
+    selector = "{service=\"nginx\", status=~\"5..\"}"
+    stage.static_labels {
+      values = { level = "error" }
+    }
+  }
+  stage.match {
+    selector = "{service=\"nginx\", status=~\"4..\"}"
+    stage.static_labels {
+      values = { level = "warning" }
+    }
+  }
+  stage.match {
+    selector = "{service=\"nginx\", status=~\"[123]..\"}"
+    stage.static_labels {
+      values = { level = "info" }
+    }
+  }
   forward_to = [loki.write.local.receiver]
 }
 

@@ -63,7 +63,7 @@
     {
       "type": "stat",
       "title": "Décision de la dernière pipeline",
-      "description": "Résultat de security/aggregate.py (policy.yaml) : pass, warn ou block.",
+      "description": "Résultat de security/aggregate.py (policy.yaml). block : faille critique/haute ou secret dans notre code. warn : sévérité moyenne, ou CVE dans les images de base (qui ne peuvent qu'avertir). pass : rien.",
       "id": 2,
       "datasource": {
         "type": "prometheus",
@@ -229,7 +229,7 @@
       },
       "gridPos": {
         "h": 6,
-        "w": 9,
+        "w": 5,
         "x": 15,
         "y": 1
       },
@@ -273,6 +273,62 @@
             "type": "prometheus",
             "uid": "prometheus"
           }
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Images de base (avertissement)",
+      "id": 23,
+      "description": "CVE corrigeables des images déployées (traceon-webmail et nginx), --ignore-unfixed. Elles viennent des paquets système des images officielles : la politique les classe en avertissement.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 4,
+        "x": 20,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "background",
+        "textMode": "value_and_name",
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (severity) (traceon_vulnerabilities{source=\"trivy-image\",severity=~\"critical|high\"})",
+          "legendFormat": "{{severity}}",
+          "instant": true
         }
       ]
     },
