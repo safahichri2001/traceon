@@ -1,0 +1,24 @@
+# Politique de décision automatique de Traceon (EF-07).
+# Lue par security/aggregate.py, qui fusionne les rapports des scanners.
+#
+# Trois décisions possibles :
+#   block : la pipeline échoue (le commit ne doit pas partir en production) ;
+#   warn  : la pipeline passe, mais le rapport signale des points à traiter ;
+#   pass  : rien à signaler.
+
+# Sévérités qui BLOQUENT (notre code et nos dépendances : Semgrep, Trivy app/, ZAP)
+block_on: [critical, high]
+
+# Sévérités qui donnent seulement un AVERTISSEMENT
+warn_on: [medium]
+
+# Un secret trouvé par Gitleaks bloque toujours, quelle que soit sa sévérité
+block_on_secret: true
+
+# Sources qui ne peuvent qu'AVERTIR, même en critique ou haute.
+# trivy-image : les images de base (roundcube/roundcubemail, nginx) ne sont pas construites par nous.
+# Leurs CVE sont suivies dans le rapport et corrigées en montant de version (Phase 1 : derniers
+# correctifs), mais elles ne bloquent pas un commit de notre code. Mesure du 08/12/2026 :
+# les 161 CRITICAL/HIGH de l'image Roundcube concernent toutes linux-libc-dev (en-têtes du noyau,
+# jamais exécutés dans un conteneur).
+warn_only_sources: [trivy-image]
