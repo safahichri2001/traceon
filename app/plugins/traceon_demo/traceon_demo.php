@@ -174,12 +174,11 @@ class traceon_demo extends rcube_plugin
         $params = [$this->rc->user->ID];
 
         if ($term !== '') {
-            // [P1] Le terme est passé en paramètre, jamais collé dans la requête.
-            //      Les jokers SQL % et _ tapés par l'utilisatrice sont neutralisés.
-            $like     = '%' . $this->escape_like($term) . '%';
-            $sql     .= ' AND (contact_email ILIKE ? OR note ILIKE ?)';
-            $params[] = $like;
-            $params[] = $like;
+            // TRACEON-DEMO: faille volontaire, erreur 1/2 (injection SQL, CWE-89) : le terme est collé
+            // directement dans la requête au lieu d'être passé en paramètre « ? ». Une apostrophe sort
+            // de la chaîne SQL : la recherche  x') OR 1=1 --  affiche les notes de TOUTES les utilisatrices.
+            // L'erreur 2/2 (affichage des erreurs SQL) est plus bas, dans cette même fonction.
+            $sql .= " AND (contact_email ILIKE '%" . $term . "%' OR note ILIKE '%" . $term . "%')";
         }
         $sql .= ' ORDER BY created DESC';
 
@@ -198,6 +197,14 @@ class traceon_demo extends rcube_plugin
         }
 
         $out = '';
+        // TRACEON-DEMO: faille volontaire, erreur 2/2 (affichage des erreurs SQL, CWE-209) : le message
+        // d'erreur de PostgreSQL est montré dans la page. Il révèle la structure de la requête et confirme
+        // à l'attaquant que son injection (erreur 1/2, plus haut) atteint la base. C'est aussi ce qui
+        // permet à ZAP de la détecter : sans ce message, son scan actif ne la trouve pas (faux négatif
+        // constaté et documenté dans docs/journal.md).
+        if ($err = $this->rc->db->is_error($res)) {
+            $out .= html::p(['class' => 'tn-error'], 'Erreur SQL : ' . rcube::Q($err));
+        }
         if ($term !== '') {
             // [P2] Le terme recherché est réaffiché, échappé : <script> s'affiche comme du texte
             $out .= html::p(['class' => 'tn-summary', 'id' => 'tn-summary'],
