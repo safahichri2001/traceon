@@ -150,4 +150,18 @@ Impact démontré sur `vuln/sqli` : la recherche `x') OR 1=1 --` affiche à alic
 **Problèmes et solutions :**
 - Sur `vuln/csrf`, la contre-épreuve donnait d'abord 7 échecs. Le script lisait le jeton dans le formulaire du plugin, qui n'en contient plus ; ses POST étaient alors rejetés par le cœur de Roundcube. Correction : le jeton est lu dans la configuration JavaScript de la page (`request_token`). Les branches ont été rebasées sur ce correctif.
 - **Le cœur de Roundcube vérifie le jeton de tout POST, mais pas des GET.** `vuln/csrf` reproduit donc l'erreur classique : une action qui modifie des données en GET.
-- **Avast intercepte le HTTPS** (Web Shield, certificats re-signés par « Avast Web/Mail Shield Root »). Windows fait confiance à cette autorité, mais pas les conteneurs : `composer` échoue avec `unable to get local issuer certificate`. `vuln/dependency` est en attente d'une décision. GitHub Actions n'est pas concerné.
+- **Avast intercepte le HTTPS** (Web Shield, certificats re-signés par « Avast Web/Mail Shield Root »). Windows fait confiance à cette autorité, mais pas les conteneurs : `composer` échoue avec `unable to get local issuer certificate`. GitHub Actions n'est pas concerné.
+  - Solution : désactivation de « l'analyse HTTPS » dans l'Agent Web d'Avast.
+  - Vérification : depuis un conteneur, le certificat de packagist.org est désormais émis par Let's Encrypt (CN=YR1, racine ISRG), et `curl` le valide (`ssl_verify=0`, HTTP 200). L'option « Analyser le trafic web des applications peu communes » n'a pas eu besoin d'être décochée.
+- **Composer 2.9 refuse d'installer une version vulnérable** (`audit.block-insecure`, 10 avis de sécurité sur PHPMailer 6.4.0). C'est une protection de la chaîne d'approvisionnement. Pour la démonstration, elle est désactivée dans le `composer.json` de `vuln/dependency` ; ce choix fait partie de la faille et il est documenté dans le fichier.
+- `composer update --no-install` génère seulement le `composer.lock`, sans dossier `vendor/` : Trivy n'a besoin que du lock.
+
+**Vérification de `vuln/dependency`** avec Trivy 0.77.0 (`trivy fs app/`, sortie réelle) :
+
+| Fichier | Paquet | CVE | Sévérité | Corrigée en |
+|---|---|---|---|---|
+| `plugins/traceon_demo/composer.lock` | phpmailer/phpmailer v6.4.0 | CVE-2020-36326 | CRITICAL | 6.4.1 |
+| idem | idem | CVE-2021-34551 | HIGH | 6.5.0 |
+| idem | idem | CVE-2021-3603 | HIGH | 6.5.0 |
+
+`verify_phase1.sh` sur `vuln/dependency` donne 46 OK, 0 ÉCHEC : la dépendance déclarée ne change pas le fonctionnement. **Les 5 branches sont prêtes.**
