@@ -306,6 +306,8 @@ check "alice envoie un mail à bob (webmail)"   web_send_mail
 check "bob reçoit le mail (IMAP)"              bob_has_mail
 
 echo "== 7. Plugin traceon_demo « Notes de contact »"
+# État connu : les tests ne dépendent pas de ce qu'un scan ZAP a laissé en base
+check "notes réinitialisées (4 notes de test)"       sh -c 'bash scripts/reset_notes.sh && [ "$(docker compose -f infra/docker-compose.yml --env-file .env exec -T db psql -U roundcube -d roundcube -tAc "SELECT count(*) FROM traceon_contact_notes" | tr -d "\r ")" = 4 ]'
 check "alice et bob connectés au webmail"            both_logged_in
 check "page Notes affichée"                          plugin_page
 check "bouton Notes dans la barre de menu"           plugin_button
