@@ -122,8 +122,9 @@ smtp_auth_configured() {
   in_rc grep -q "traceon.inc.php" /var/www/html/config/config.docker.inc.php
 }
 smtp_wrong_password_refused() {
+  local wrong="mauvais-mot-de-passe"   # volontairement faux : ce n'est pas un secret
   ! printf 'Subject: t\r\n\r\nx\r\n' \
-    | in_rc curl -s --max-time 10 "smtp://greenmail:3025" -u "$ALICE:mauvais-mot-de-passe" \
+    | in_rc curl -s --max-time 10 "smtp://greenmail:3025" -u "$ALICE:$wrong" \
             --mail-from "$ALICE" --mail-rcpt "$BOB" -T - >/dev/null 2>&1
 }
 
