@@ -17,7 +17,8 @@ echo "== Décision sur des rapports réels (exécutions GitHub Actions)"
 # à partir de l'API GitHub (évite la limite de 60 appels par heure de l'API GitHub sans jeton).
 [ -f .env ] && { set -a; . ./.env; set +a; }
 $PY scripts/pipeline_annotations.py --max 15 >/dev/null 2>&1 || true
-ANN=$(curl -s -u "admin:${GRAFANA_ADMIN_PASSWORD:-}" "http://127.0.0.1:3000/api/annotations?tags=pipeline&limit=200")
+AUTH="admin:${GRAFANA_ADMIN_PASSWORD:-}"
+ANN=$(curl -s -u "$AUTH" "http://127.0.0.1:3000/api/annotations?tags=pipeline&limit=200")
 decision() {   # branche -> décision de sa dernière exécution GitHub (tags : pipeline, branche, décision, run-<id>)
   echo "$ANN" | $PY -c "
 import sys,json

@@ -5,3 +5,7 @@
 # La valeur est volontairement fausse. Le fichier actuel passe par une variable ($wrong)
 # et n'est plus signalé ; seule l'ancienne version, dans l'historique, est ignorée.
 b877f4e6cef9a9e6a6e441a07ccb6c4ae87d874f:scripts/verify_phase1.sh:curl-auth-user:123
+
+# verify_phase3.sh : `curl -u "admin:${GRAFANA_ADMIN_PASSWORD:-}"`, une variable lue dans .env et non un secret.
+# Le fichier actuel passe par la variable $AUTH et n'est plus signalé.
+bf899d9450d7520de563fd5da7060179edea4bb8:scripts/verify_phase3.sh:curl-auth-user:20
