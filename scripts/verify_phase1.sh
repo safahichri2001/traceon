@@ -146,7 +146,9 @@ notes_page() {
     curl -s --max-time 15 -b "$1" -c "$1" "$WEB/?_task=notes"
   fi
 }
-page_token() { notes_page "$1" | grep -o 'name="_token" value="[^"]*"' | head -n1 | sed 's/.*value="//; s/"$//'; }
+# Jeton de session, lu dans la configuration JavaScript de la page (rcmail.set_env),
+# et non dans le formulaire du plugin : le test reste valable même si le formulaire n'en contient pas.
+page_token() { notes_page "$1" | grep -o '"request_token":"[^"]*"' | head -n1 | sed 's/.*:"//; s/"$//'; }
 
 # Envoie le formulaire d'ajout en POST ; affiche le code HTTP.
 # $1 session, $2 contact, $3 note, $4 jeton ("-" = aucun jeton envoyé)
