@@ -26,18 +26,20 @@ jobs:
     name: 1. Secrets (Gitleaks)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0            # tout l'historique : un secret effacé dans un commit suivant reste trouvé
+      # --log-opts=HEAD : seulement les commits de la branche testée. Sans lui, Gitleaks lit toutes
+      # les branches récupérées (--all) et signalerait sur main le secret de la branche vuln/secret.
       - name: Gitleaks sur l'historique git
         run: |
           mkdir -p reports/gitleaks
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" "$GITLEAKS_IMAGE" \
-            git /repo --no-banner --redact --exit-code 0 \
+            git /repo --no-banner --redact --exit-code 0 --log-opts=HEAD \
             --gitleaks-ignore-path /repo/.gitleaksignore \
             -f json -r /repo/reports/gitleaks/gitleaks.json
           python3 -c "import json;d=json.load(open('reports/gitleaks/gitleaks.json'));print('Secrets trouvés :',len(d));[print(' ',f['RuleID'],f['File'],f['StartLine']) for f in d]"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: gitleaks, path: reports/ }
 
   semgrep:
@@ -45,7 +47,7 @@ jobs:
     needs: gitleaks
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Semgrep sur le plugin traceon_demo
         run: |
           mkdir -p reports/semgrep
@@ -54,7 +56,7 @@ jobs:
               --config security/semgrep/traceon.yml --config p/php --config p/owasp-top-ten \
               --json -o reports/semgrep/semgrep.json app/plugins/traceon_demo
           python3 -c "import json;d=json.load(open('reports/semgrep/semgrep.json'));print('Résultats :',len(d['results']));[print(' ',r['extra']['severity'],r['check_id'].split('.')[-1],r['path'],r['start']['line']) for r in d['results']]"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: semgrep, path: reports/ }
 
   trivy:
@@ -62,7 +64,7 @@ jobs:
     needs: semgrep
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Trivy, notre code et nos dépendances (app/)
         run: |
           mkdir -p reports/trivy
@@ -76,7 +78,7 @@ jobs:
               image --quiet --scanners vuln --ignore-unfixed --image-src remote --format json \
               -o "reports/trivy/trivy-image-$n.json" "$img"
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: trivy, path: reports/ }
 
   deploy-dast:
@@ -85,7 +87,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Fichier .env de test (mots de passe aléatoires, jamais publiés)
         run: |
           r() { openssl rand -hex 16; }
@@ -94,7 +96,7 @@ jobs:
             echo "ALICE_PASSWORD=$(r)"; echo "BOB_PASSWORD=$(r)"; echo "ALERTS_PASSWORD=$(r)"; } > .env
       - name: Build et déploiement du Webmail (docker compose)
         run: |
-          docker compose -f infra/docker-compose.yml --env-file .env up -d --wait nginx
+          docker compose -f infra/docker-compose.yml --env-file .env up -d --wait nginx tempo
           for i in $(seq 1 60); do
             [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)" = "200" ] && break; sleep 3
           done
@@ -108,7 +110,7 @@ jobs:
       - name: Logs en cas d'échec
         if: failure()
         run: docker compose -f infra/docker-compose.yml --env-file .env logs --tail=50
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: { name: zap, path: "reports/zap/*.json" }
 
@@ -118,19 +120,19 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with: { python-version: "3.12" }
       - run: pip install --quiet pyyaml==6.0.2 pytest==8.3.4
       - name: Tests du script de fusion
         run: python -m pytest -q security/tests
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { path: reports/ }
       - name: Fusion des rapports et décision
         run: python security/aggregate.py reports/ --out out/
       - name: Résumé de l'exécution
         if: always()
         run: cat out/security-report.md >> "$GITHUB_STEP_SUMMARY" || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: { name: rapport-securite, path: out/ }
