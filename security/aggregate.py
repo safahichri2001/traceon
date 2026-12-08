@@ -210,13 +210,14 @@ def main(argv=None) -> int:
     counts = Counter(f.severity for f in findings)
     own = sum(1 for f in findings if f.source != "trivy-image")
 
+    # fins de ligne LF : node-exporter refuse le CRLF qu'écrirait Windows par défaut
+    lf = {"encoding": "utf-8", "newline": "\n"}
     (out / "security-report.md").write_text(markdown(findings, decision, reasons, files,
-                                                     {k: v for k, v in context.items() if k != "timestamp"}),
-                                            encoding="utf-8")
+                                                     {k: v for k, v in context.items() if k != "timestamp"}), **lf)
     (out / "decision.json").write_text(json.dumps({
         "decision": decision, "reasons": reasons, "own_findings": own,
-        "counts": {s: counts[s] for s in SEVERITIES}, **context}, ensure_ascii=False, indent=2), encoding="utf-8")
-    (out / "traceon_security.prom").write_text(prometheus(findings, decision, context), encoding="utf-8")
+        "counts": {s: counts[s] for s in SEVERITIES}, **context}, ensure_ascii=False, indent=2), **lf)
+    (out / "traceon_security.prom").write_text(prometheus(findings, decision, context), **lf)
 
     print(f"Rapports lus : {len(files)} ; constats : {len(findings)} (dont {own} hors images de base)")
     print(f"Décision : {decision.upper()}" + (" — " + ", ".join(reasons) if reasons else ""))
