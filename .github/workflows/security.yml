@@ -1,0 +1,136 @@
+# Pipeline de sécurité de Traceon (EF-01 à EF-07).
+# Déclenchée à chaque push (toutes les branches) et à chaque Pull Request.
+#
+#   gitleaks ─► semgrep ─► trivy ─► deploy-dast (build, déploiement en test, ZAP) ─► decision
+#
+# Chaque scanner produit un rapport JSON (artefact) sans faire échouer son job.
+# Le job « decision » fusionne les rapports (security/aggregate.py), applique security/policy.yaml
+# et échoue si la décision est « block ».
+
+name: securite
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1
+  SEMGREP_IMAGE: semgrep/semgrep:1.188.0
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
+
+jobs:
+  gitleaks:
+    name: 1. Secrets (Gitleaks)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0            # tout l'historique : un secret effacé dans un commit suivant reste trouvé
+      - name: Gitleaks sur l'historique git
+        run: |
+          mkdir -p reports/gitleaks
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" "$GITLEAKS_IMAGE" \
+            git /repo --no-banner --redact --exit-code 0 \
+            --gitleaks-ignore-path /repo/.gitleaksignore \
+            -f json -r /repo/reports/gitleaks/gitleaks.json
+          python3 -c "import json;d=json.load(open('reports/gitleaks/gitleaks.json'));print('Secrets trouvés :',len(d));[print(' ',f['RuleID'],f['File'],f['StartLine']) for f in d]"
+      - uses: actions/upload-artifact@v4
+        with: { name: gitleaks, path: reports/ }
+
+  semgrep:
+    name: 2. SAST (Semgrep)
+    needs: gitleaks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Semgrep sur le plugin traceon_demo
+        run: |
+          mkdir -p reports/semgrep
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src "$SEMGREP_IMAGE" \
+            semgrep scan --metrics=off \
+              --config security/semgrep/traceon.yml --config p/php --config p/owasp-top-ten \
+              --json -o reports/semgrep/semgrep.json app/plugins/traceon_demo
+          python3 -c "import json;d=json.load(open('reports/semgrep/semgrep.json'));print('Résultats :',len(d['results']));[print(' ',r['extra']['severity'],r['check_id'].split('.')[-1],r['path'],r['start']['line']) for r in d['results']]"
+      - uses: actions/upload-artifact@v4
+        with: { name: semgrep, path: reports/ }
+
+  trivy:
+    name: 3. SCA (Trivy app/ et images)
+    needs: semgrep
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Trivy, notre code et nos dépendances (app/)
+        run: |
+          mkdir -p reports/trivy
+          docker run --rm --user "$(id -u):$(id -g)" -e TRIVY_CACHE_DIR=/tmp/trivy -v "$PWD:/src" -w /src "$TRIVY_IMAGE" \
+            fs --quiet --scanners vuln --format json -o reports/trivy/trivy-app.json app/
+      - name: Trivy, images de base (--ignore-unfixed)
+        run: |
+          for img in roundcube/roundcubemail:1.6.22-apache nginx:1.30.8-alpine-otel; do
+            n=$(echo "$img" | cut -d/ -f2- | cut -d: -f1)
+            docker run --rm --user "$(id -u):$(id -g)" -e TRIVY_CACHE_DIR=/tmp/trivy -v "$PWD:/src" -w /src "$TRIVY_IMAGE" \
+              image --quiet --scanners vuln --ignore-unfixed --image-src remote --format json \
+              -o "reports/trivy/trivy-image-$n.json" "$img"
+          done
+      - uses: actions/upload-artifact@v4
+        with: { name: trivy, path: reports/ }
+
+  deploy-dast:
+    name: 4. Build, déploiement en test et DAST (ZAP)
+    needs: trivy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fichier .env de test (mots de passe aléatoires, jamais publiés)
+        run: |
+          r() { openssl rand -hex 16; }
+          { echo "COMPOSE_PROJECT_NAME=traceon"; echo "TZ=UTC"
+            echo "GRAFANA_ADMIN_PASSWORD=$(r)"; echo "POSTGRES_PASSWORD=$(r)"
+            echo "ALICE_PASSWORD=$(r)"; echo "BOB_PASSWORD=$(r)"; echo "ALERTS_PASSWORD=$(r)"; } > .env
+      - name: Build et déploiement du Webmail (docker compose)
+        run: |
+          docker compose -f infra/docker-compose.yml --env-file .env up -d --wait nginx
+          for i in $(seq 1 60); do
+            [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)" = "200" ] && break; sleep 3
+          done
+          curl -s -o /dev/null -w 'Webmail : HTTP %{http_code}\n' http://127.0.0.1:8080/
+      - name: Scan ZAP (actif sur main et vuln/*, baseline sinon)
+        run: |
+          MODE=baseline
+          if [ "${{ github.event_name }}" = "push" ] && { [ "${{ github.ref_name }}" = "main" ] || [[ "${{ github.ref_name }}" == vuln/* ]]; }; then MODE=active; fi
+          mkdir -p reports/zap && chmod 777 reports/zap    # ZAP écrit en tant qu'utilisateur « zap »
+          bash security/zap/zap_scan.sh "$MODE"
+      - name: Logs en cas d'échec
+        if: failure()
+        run: docker compose -f infra/docker-compose.yml --env-file .env logs --tail=50
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: zap, path: "reports/zap/*.json" }
+
+  decision:
+    name: 5. Rapport et décision (policy.yaml)
+    needs: [gitleaks, semgrep, trivy, deploy-dast]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install --quiet pyyaml==6.0.2 pytest==8.3.4
+      - name: Tests du script de fusion
+        run: python -m pytest -q security/tests
+      - uses: actions/download-artifact@v4
+        with: { path: reports/ }
+      - name: Fusion des rapports et décision
+        run: python security/aggregate.py reports/ --out out/
+      - name: Résumé de l'exécution
+        if: always()
+        run: cat out/security-report.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: rapport-securite, path: out/ }
