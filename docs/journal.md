@@ -225,3 +225,41 @@ Seuils calibrés sur un trafic normal mesuré avec k6. Le dashboard aura une ran
 - **Tests dépendants de ce que ZAP laisse en base** (≈ 440 notes créées par scan) : `scripts/reset_notes.sh` vide la table et recrée 4 notes de test (3 pour alice, 1 pour bob). Il est appelé par `zap_scan.sh` avant chaque scan et par `verify_phase1.sh` ; il le sera aussi par `demo.sh` (Phase 6).
 
 **Ajout au plan (Phase 5) :** annotation Grafana à chaque exécution de la pipeline (commit, branche, décision, nombre de vulnérabilités) sur les graphes de latence, d'erreurs, de CPU et de RAM ; panneau de logs Loki filtré sur la page Notes.
+
+### Étape 3 : Gitleaks, Semgrep et Trivy en local
+
+**Gitleaks 8.30.1** (`zricethezav/gitleaks:v8.30.1`) :
+- `vuln/secret` : **1 fuite**, règle **`generic-api-key`** (« Detected a Generic API Key »), `traceon_demo.php` ligne 29, entropie 5,13, code de sortie 1. Même résultat en mode historique git (`main..vuln/secret`). Sur `main` : 0 fuite ;
+- **faux positif trouvé dans l'historique de `main`** : règle `curl-auth-user` sur le test « mauvais mot de passe refusé » de `verify_phase1.sh` (`curl -u "$ALICE:mauvais-mot-de-passe"`, valeur volontairement fausse). Correction : la valeur passe par une variable (`$wrong`), le fichier actuel n'est plus signalé ; l'ancienne version (commit `b877f4e`) est listée dans `.gitleaksignore` avec sa justification. Historique complet de `main` ensuite : 0 fuite ;
+- `.env` et `reports/` sont signalés en mode « dossier », mais ils sont ignorés par git : jamais commités, jamais analysés en CI.
+
+**Push protection de GitHub** (documentation officielle lue) : le dépôt est public, la « push protection for users » est donc active par défaut. Elle bloque les jetons des fournisseurs partenaires (Stripe, Shippo…). Aucun modèle de fournisseur n'utilise le préfixe `tr_live_`. Les modèles génériques et la détection par IA ne bloquent que s'ils sont activés au niveau du dépôt (désactivés par défaut). La clé est de toute façon fictive. Si GitHub refusait quand même le push, rien ne serait publié (le refus a lieu avant l'écriture).
+
+**Semgrep 1.188.0** :
+- règles du registre (`p/php`, `p/owasp-top-ten`) : **0 résultat sur toutes les branches, failles comprises**. Elles cherchent du PHP brut (`$_GET`, `echo`, `mysqli_query`) ; le plugin utilise l'API Roundcube ;
+- règles maison `security/semgrep/traceon.yml` (4 règles, CWE-89, CWE-209, CWE-79, CWE-352) :
+
+| Branche | Résultat |
+|---|---|
+| `main` | 0 |
+| `vuln/xss` | ERROR `traceon-xss-input-html-allowed` (ligne 231, `$allow_html = true`) |
+| `vuln/sqli` | ERROR `traceon-sql-injection` (ligne 181) + WARNING `traceon-sql-error-disclosure` (ligne 206) |
+| `vuln/csrf` | WARNING `traceon-csrf-write-without-token-check` (ligne 107) |
+| `vuln/secret`, `vuln/dependency` | 0 (pas le rôle de Semgrep) |
+
+- limite : pour `vuln/xss`, Semgrep détecte le filtre d'entrée désactivé, pas l'oubli de `rcube::Q()` à l'affichage (le terme passe d'une méthode à l'autre ; l'analyse de flux de la version gratuite reste dans une seule fonction).
+
+**Trivy 0.77.0**, deux rapports séparés :
+
+| Rapport | `main` | `vuln/dependency` |
+|---|---|---|
+| `app/` (notre code et nos dépendances) | 0 | CRITICAL CVE-2020-36326, HIGH CVE-2021-34551, HIGH CVE-2021-3603 (phpmailer 6.4.0) |
+
+| Image de base (`--ignore-unfixed`) | CRITICAL | HIGH | MEDIUM | LOW |
+|---|---|---|---|---|
+| `roundcube/roundcubemail:1.6.22-apache` (Debian 13.8) | 2 | 159 | 839 | 158 |
+| `nginx:1.30.8-alpine-otel` (Alpine 3.24.4) | 0 | 13 | 11 | 9 |
+
+- Roundcube : les 161 CRITICAL/HIGH concernent **toutes** `linux-libc-dev`, les en-têtes du noyau Linux. Un conteneur utilise le noyau de l'hôte : ce paquet n'est pas exécuté ;
+- nginx : busybox, OpenSSL (`libssl3`, `libcrypto3`) et libxml2, avec un correctif Alpine disponible ;
+- la politique pour l'image (bloquer, avertir, exceptions justifiées) sera décidée en Phase 3.
