@@ -72,16 +72,19 @@ imap_refused() { ! imap_login "$1" "$2"; }
 
 # --- Interface web (le chemin du brute force de la Phase 5) ------------------
 
+# Fichiers de cookies = sessions web (une pour alice, une pour bob)
 JAR=$(mktemp)
-trap 'rm -f "$JAR"' EXIT
+JAR_BOB=$(mktemp)
+trap 'rm -f "$JAR" "$JAR_BOB"' EXIT
 
 # Connexion par le formulaire ; affiche le code HTTP : 302 = connectée, 401 = refusé
+# Usage : web_login_code <utilisateur> <mot de passe> [fichier de session]
 web_login_code() {
-  local token
-  rm -f "$JAR"
-  token=$(curl -s --max-time 10 -c "$JAR" "$WEB/?_task=login" \
+  local token jar="${3:-$JAR}"
+  rm -f "$jar"
+  token=$(curl -s --max-time 10 -c "$jar" "$WEB/?_task=login" \
           | grep -o 'name="_token" value="[^"]*"' | head -n1 | sed 's/.*value="//; s/"$//')
-  curl -s --max-time 15 -o /dev/null -w '%{http_code}' -b "$JAR" -c "$JAR" \
+  curl -s --max-time 15 -o /dev/null -w '%{http_code}' -b "$jar" -c "$jar" \
        --data-urlencode "_token=$token" -d "_task=login" -d "_action=login" \
        --data-urlencode "_user=$1" --data-urlencode "_pass=$2" "$WEB/?_task=login"
 }
@@ -127,6 +130,127 @@ smtp_wrong_password_refused() {
 roundcube_tables() { $COMPOSE exec -T db psql -U roundcube -d roundcube -tAc '\dt' | grep -q '|users|'; }
 no_password_in_compose() { ! grep -Eq '(PASSWORD|users=)[^$]*[A-Za-z0-9]{12,}' infra/docker-compose.yml; }
 
+# --- Plugin traceon_demo « Notes de contact » --------------------------------
+
+RUN=$(date +%s)   # marqueur unique de cette exécution, pour retrouver nos notes de test
+
+sql() { $COMPOSE exec -T db psql -U roundcube -d roundcube -tAc "$1" | tr -d '\r '; }
+# Nombre de notes contenant un texte (texte de test fixe, sans apostrophe)
+notes_count() { sql "SELECT count(*) FROM traceon_contact_notes WHERE note LIKE '%$1%'"; }
+
+# Page Notes vue par une session ($1), avec un terme recherché facultatif ($2)
+notes_page() {
+  if [ -n "${2:-}" ]; then
+    curl -s --max-time 15 -b "$1" -c "$1" -G "$WEB/" -d "_task=notes" --data-urlencode "_search=$2"
+  else
+    curl -s --max-time 15 -b "$1" -c "$1" "$WEB/?_task=notes"
+  fi
+}
+page_token() { notes_page "$1" | grep -o 'name="_token" value="[^"]*"' | head -n1 | sed 's/.*value="//; s/"$//'; }
+
+# Envoie le formulaire d'ajout en POST ; affiche le code HTTP.
+# $1 session, $2 contact, $3 note, $4 jeton ("-" = aucun jeton envoyé)
+save_note_code() {
+  local args=(-s --max-time 15 -o /dev/null -w '%{http_code}' -b "$1" -c "$1"
+              --data-urlencode "_contact=$2" --data-urlencode "_note=$3")
+  [ "$4" != "-" ] && args+=(--data-urlencode "_token=$4")
+  curl "${args[@]}" "$WEB/?_task=notes&_action=save"
+}
+save_note_ok() { [ "$(save_note_code "$1" "$2" "$3" "$(page_token "$1")")" = "302" ]; }
+
+both_logged_in() {
+  [ "$(web_login_code "$ALICE" "$ALICE_PASSWORD" "$JAR")" = "302" ] &&
+  [ "$(web_login_code "$BOB" "$BOB_PASSWORD" "$JAR_BOB")" = "302" ]
+}
+plugin_page()   { notes_page "$JAR" | grep -q 'id="tn-contact"'; }
+plugin_button() { curl -s --max-time 15 -b "$JAR" "$WEB/?_task=mail" | grep -q '_task=notes" class="notes"'; }
+plugin_table()  { [ "$(sql "SELECT to_regclass('traceon_contact_notes')")" = "traceon_contact_notes" ]; }
+plugin_form_has_token() {
+  notes_page "$JAR" | tr '\n' ' ' | grep -o '<form method="post"[^>]*_action=save[^>]*>.*</form>' | grep -q 'name="_token"'
+}
+
+plugin_add_note() {
+  save_note_ok "$JAR" "$BOB" "Rappeler Bob demain matin $RUN" && [ "$(notes_count "matin $RUN")" = "1" ]
+}
+plugin_search_finds() { notes_page "$JAR" "matin $RUN" | grep -q "Rappeler Bob demain matin $RUN"; }
+
+# [P1] Injection SQL
+APOS="L'avis d'O'Brien $RUN"
+plugin_apostrophe() {
+  save_note_ok "$JAR" "$BOB" "$APOS" &&
+  [ "$(sql "SELECT count(*) FROM traceon_contact_notes WHERE note = 'L''avis d''O''Brien $RUN'")" = "1" ]
+}
+plugin_sqli_or() {
+  # Classique « ' OR '1'='1 » : doit chercher ce texte littéral (0 résultat),
+  # et surtout ne pas révéler la note de bob
+  local p; p=$(notes_page "$JAR" "' OR '1'='1")
+  echo "$p" | grep -q 'id="tn-summary".*: 0</p>' && ! echo "$p" | grep -q "Secret de bob $RUN"
+}
+plugin_sqli_drop() {
+  local code
+  code=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' -b "$JAR" -G "$WEB/" -d "_task=notes" \
+         --data-urlencode "_search=x'; DROP TABLE traceon_contact_notes; --")
+  [ "$code" = "200" ] && plugin_table
+}
+
+# [P2] XSS — deux couches, testées séparément
+# Couche « sortie » (rcube::Q) : le terme recherché est réaffiché échappé.
+# Les balises sont déjà retirées à l'entrée ; on vérifie donc l'échappement des caractères
+# qui restent dangereux (" et >) et l'absence de toute balise <script> dans la page.
+XSS='"><script>alert("traceon")</script>'
+plugin_xss_reflected() {
+  local p; p=$(notes_page "$JAR" "$XSS")
+  echo "$p" | grep -qF '<strong>&quot;&gt;alert(&quot;traceon&quot;)</strong>' &&
+  ! echo "$p" | grep -qF '<script>alert("traceon")' &&
+  ! echo "$p" | grep -qF '">alert("traceon")'
+}
+# Couche « entrée » (get_input_string) : les balises d'une note sont retirées avant stockage
+plugin_xss_input_filter() {
+  save_note_ok "$JAR" "$BOB" "Note <img src=x onerror=alert(1)> importante $RUN" &&
+  [ "$(sql "SELECT count(*) FROM traceon_contact_notes WHERE note LIKE '%importante $RUN%' AND note NOT LIKE '%<%'")" = "1" ]
+}
+# Couche « sortie » sur une donnée stockée : une note contenant du HTML, insérée directement en base
+# (comme si elle avait contourné le filtre d'entrée), doit s'afficher comme du texte
+plugin_xss_stored() {
+  sql "INSERT INTO traceon_contact_notes (user_id, contact_email, note)
+       SELECT user_id, 'bob@traceon.local', '<img src=x onerror=alert($RUN)>' FROM users WHERE username = '$ALICE'" >/dev/null || return 1
+  local p; p=$(notes_page "$JAR")
+  echo "$p" | grep -qF "&lt;img src=x onerror=alert($RUN)&gt;" && ! echo "$p" | grep -qF "<img src=x onerror=alert($RUN)>"
+}
+
+# [P3] CSRF : chaque tentative doit afficher la page d'erreur de vérification ET ne rien enregistrer.
+# (Le POST sans jeton ou avec un faux jeton est bloqué par le cœur de Roundcube, dont la page
+#  d'erreur répond 200 ; le GET est bloqué par notre plugin, qui répond 403.)
+REFUSED='class="error-title"'
+save_note_body() {   # comme save_note_code, mais renvoie le corps de la réponse
+  local args=(-s --max-time 15 -b "$1" -c "$1" --data-urlencode "_contact=$2" --data-urlencode "_note=$3")
+  [ "$4" != "-" ] && args+=(--data-urlencode "_token=$4")
+  curl "${args[@]}" "$WEB/?_task=notes&_action=save"
+}
+plugin_csrf_no_token() {
+  save_note_body "$JAR" "$BOB" "csrf-sans-jeton $RUN" - | grep -q "$REFUSED" &&
+  [ "$(notes_count "csrf-sans-jeton $RUN")" = "0" ]
+}
+plugin_csrf_bad_token() {
+  save_note_body "$JAR" "$BOB" "csrf-faux-jeton $RUN" "faux-jeton" | grep -q "$REFUSED" &&
+  [ "$(notes_count "csrf-faux-jeton $RUN")" = "0" ]
+}
+plugin_csrf_get() {
+  # Même avec un jeton valide, un GET (lien ou image piégés) est refusé
+  local code
+  code=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' -b "$JAR" -G "$WEB/" -d "_task=notes" -d "_action=save" \
+         --data-urlencode "_contact=$BOB" --data-urlencode "_note=csrf-get $RUN" --data-urlencode "_token=$(page_token "$JAR")")
+  [ "$code" = "403" ] && [ "$(notes_count "csrf-get $RUN")" = "0" ]
+}
+
+# [P4] Cloisonnement : bob ne voit pas les notes d'alice, alice ne voit pas celles de bob
+plugin_isolation() {
+  save_note_ok "$JAR_BOB" "$ALICE" "Secret de bob $RUN" || return 1
+  notes_page "$JAR_BOB" | grep -q "Secret de bob $RUN" &&
+  ! notes_page "$JAR" | grep -q "Secret de bob $RUN" &&
+  ! notes_page "$JAR_BOB" | grep -q "matin $RUN"
+}
+
 # --- Vérifications -----------------------------------------------------------
 
 echo "== 1. Conteneurs"
@@ -167,7 +291,26 @@ check "SMTP : mauvais mot de passe refusé"     smtp_wrong_password_refused
 check "alice envoie un mail à bob (webmail)"   web_send_mail
 check "bob reçoit le mail (IMAP)"              bob_has_mail
 
-echo "== 7. Secrets"
+echo "== 7. Plugin traceon_demo « Notes de contact »"
+check "alice et bob connectés au webmail"            both_logged_in
+check "page Notes affichée"                          plugin_page
+check "bouton Notes dans la barre de menu"           plugin_button
+check "table créée par le plugin dans PostgreSQL"    plugin_table
+check "ajout d'une note (enregistrée en base)"       plugin_add_note
+check "recherche : la note est retrouvée"            plugin_search_finds
+check "[P4] chacune ne voit que ses propres notes"   plugin_isolation
+check "[P1] apostrophes enregistrées telles quelles" plugin_apostrophe
+check "[P1] recherche ' OR '1'='1 sans effet"         plugin_sqli_or
+check "[P1] recherche « DROP TABLE » sans effet"      plugin_sqli_drop
+check "[P2] terme recherché réaffiché échappé"       plugin_xss_reflected
+check "[P2] balises retirées d'une note à l'entrée"  plugin_xss_input_filter
+check "[P2] HTML stocké en base affiché échappé"     plugin_xss_stored
+check "[P3] formulaire avec jeton CSRF"              plugin_form_has_token
+check "[P3] POST sans jeton refusé"                  plugin_csrf_no_token
+check "[P3] POST avec faux jeton refusé"             plugin_csrf_bad_token
+check "[P3] enregistrement par GET refusé (403)"     plugin_csrf_get
+
+echo "== 8. Secrets"
 check "aucun mot de passe en clair dans le compose" no_password_in_compose
 check ".env ignoré par git"                         git check-ignore -q .env
 
