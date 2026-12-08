@@ -18,17 +18,20 @@ echo "== Dashboard (EF-11)"
 DASH=$(gj /api/dashboards/uid/traceon)
 has() { echo "$DASH" | $PY -c "import sys,json;d=json.load(sys.stdin)['dashboard'];sys.exit(0 if $1 else 1)"; }
 check "dashboard « Traceon » provisionné"                          has "d['uid']=='traceon'"
-check "rangées Sécurité, Performance, Anomalies et incidents"     has "[p['title'][:4] for p in d['panels'] if p['type']=='row']==['S\u00e9cu','Perf','Anom']"
+check "rangées Sécurité, Disponibilité, Performance, Anomalies"  has "[p['title'][:4] for p in d['panels'] if p['type']=='row']==['S\u00e9cu','Disp','Perf','Anom']"
+check "disponibilité : sonde du Webmail et état des services"     has "any('probe_success' in t.get('expr','') for p in d['panels'] for t in p.get('targets',[])) and any(t.get('expr')=='up' for p in d['panels'] for t in p.get('targets',[]))"
 check "panneau de logs Loki filtré sur la page Notes"             has "any(p['type']=='logs' and '_task=notes' in p['targets'][0]['expr'] for p in d['panels'])"
 check "graphes latence, erreurs 5xx, CPU et RAM"                  has "all(any(k in p['title'] for p in d['panels']) for k in ['Temps de r','5xx','CPU','RAM'])"
 check "annotations « pipeline » affichées sur les graphes"        has "any(a.get('target',{}).get('tags')==['pipeline'] for a in d['annotations']['list'])"
 
 echo "== Règles d'alerte (EF-12)"
 RULES=$(gj /api/v1/provisioning/alert-rules)
-for t in "Latence p95 élevée" "Taux d'erreurs 5xx" "CPU élevé" "RAM élevée" "Rafale d'échecs de connexion (brute force)"; do
+for t in "Latence p95 élevée" "Taux d'erreurs 5xx" "CPU élevé" "RAM élevée" "Rafale d'échecs de connexion (brute force)" "Webmail indisponible"; do
   check "règle « $t »" sh -c "echo '$(echo "$RULES" | tr -d "'")' | grep -q \"$(echo "$t" | tr -d "'")\""
 done
 check "canal : mail à alice@traceon.local" sh -c "curl -s -u '$AUTH' '$G/api/v1/provisioning/contact-points' | grep -q 'alice@traceon.local'"
+
+check "sonde de disponibilité : Webmail en marche" sh -c "curl -s --data-urlencode 'query=probe_success' http://127.0.0.1:9090/api/v1/query | grep -q '\"1\"\]'"
 
 echo "== Corrélation sécurité <-> exécution"
 NANN=$(gj "/api/annotations?tags=pipeline&limit=500" | $PY -c "import sys,json;print(len(json.load(sys.stdin)))")

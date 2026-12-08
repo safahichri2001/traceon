@@ -57,7 +57,7 @@ La règle « brute force » s'appuie sur un comportement vérifié en Phase 1 : 
 | Service | Image (version figée) | Rôle |
 |---|---|---|
 | `nginx` | `nginx:1.30.8-alpine-otel` | Point d'entrée unique, publié sur `127.0.0.1:8080`. Variante `-otel` : contient le module OpenTelemetry pour les traces (Phase 4). |
-| `roundcube` | `roundcube/roundcubemail:1.6.22-apache` | Le Webmail (interface web en PHP). Ne stocke pas les mails. |
+| `roundcube` | `traceon-webmail:local`, construite par `app/Dockerfile` depuis `roundcube/roundcubemail:1.6.22-apache` | Le Webmail (interface web en PHP), avec notre plugin et notre configuration intégrés à l'image. Ne stocke pas les mails. |
 | `db` | `postgres:16.16-alpine` | Base de Roundcube : sessions, préférences, carnet d'adresses. |
 | `greenmail` | `greenmail/standalone:2.1.17` | Serveur mail de test : SMTP (envoi) et IMAP (lecture). |
 
@@ -235,9 +235,9 @@ Mesures complémentaires :
 ```
  push / pull request
         │
- 1. Gitleaks ──► 2. Semgrep ──► 3. Trivy ──► 4. docker compose + ZAP ──► 5. aggregate.py + policy.yaml
-   secrets        SAST          app/ et        DAST authentifié           rapport, décision
-                  (règles       images         (page Notes)               block → la pipeline échoue
+ 1. Gitleaks ──► 2. Semgrep ──► 3. build + Trivy ──► 4. docker compose + ZAP ──► 5. aggregate.py + policy.yaml
+   secrets        SAST          image Traceon,      DAST authentifié           rapport, décision
+                  (règles       app/ et images      (page Notes)               block → la pipeline échoue
                   maison)
 ```
 
@@ -266,13 +266,14 @@ Mesures complémentaires :
 | Alloy (et non Promtail) | Promtail est en fin de vie ; Alloy est l'agent actuel de Grafana |
 | Tempo 2.10 | Configuration monolithique simple ; la 3.x a changé d'architecture |
 | Réseau `mon-net` | La supervision ne voit ni la base ni GreenMail ; seul Nginx y est relié |
+| Sonde blackbox-exporter | Mesure la **disponibilité** vue de l'extérieur (le Webmail répond-il ?), ce que les métriques internes ne disent pas |
 
 **Point d'attention :** Alloy lit le socket Docker (`/var/run/docker.sock`), qui donne beaucoup de droits. Conteneur non publié, accès en lecture seule, environnement de test local.
 
 ## 6. Dashboard et alertes (Phase 5)
 
-- **Dashboard** « Traceon » : rangées Sécurité (décision, vulnérabilités, 401, logs de la page Notes), Performance (p50/p95, codes HTTP, CPU, RAM), Anomalies et incidents (alertes, 5xx, connexions). Annotations « pipeline » sur tous les graphes.
-- **5 règles** calibrées sur des mesures k6 (journal, Phase 5) : latence p95 > 1 s, 5xx > 5 %, CPU > 30 %, RAM > 80 %, plus de 10 échecs de connexion (401) par minute.
+- **Dashboard** « Traceon » : rangées Sécurité (décision, vulnérabilités, 401, logs de la page Notes), Disponibilité (sonde du Webmail, % de disponibilité, état des services), Performance (p50/p95, codes HTTP, CPU, RAM), Anomalies et incidents (alertes, 5xx, connexions). Annotations « pipeline » sur tous les graphes.
+- **6 règles** : 5 calibrées sur des mesures k6 (journal, Phase 5) — latence p95 > 1 s, 5xx > 5 %, CPU > 30 %, RAM > 80 %, plus de 10 échecs de connexion (401) par minute — et « Webmail indisponible » (sonde en échec pendant 1 min).
 - **Canal** : mail à alice, envoyé par Grafana via GreenMail.
   - Grafana rejoint `mail-net` uniquement pour cela.
   - L'envoi passe par **SMTPS (port 465)** avec un compte dédié `alerts@traceon.local`, car Grafana refuse d'envoyer un mot de passe SMTP sans chiffrement.

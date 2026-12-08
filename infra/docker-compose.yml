@@ -61,7 +61,10 @@ services:
 
   # --- Le Webmail (PHP + Apache), non exposé directement : on passe par Nginx ---
   roundcube:
-    image: roundcube/roundcubemail:1.6.22-apache
+    # Notre image (app/Dockerfile) : Roundcube officiel + plugin traceon_demo + configuration Traceon
+    build:
+      context: ../app
+    image: traceon-webmail:local
     depends_on:
       db:
         condition: service_healthy
@@ -80,13 +83,6 @@ services:
       ROUNDCUBEMAIL_SKIN: elastic
       ROUNDCUBEMAIL_PLUGINS: archive,zipdownload,traceon_demo
       TZ: ${TZ}
-    volumes:
-      # Configuration Traceon (SMTP authentifié), incluse automatiquement par l'image
-      - ../app/config/traceon.inc.php:/var/roundcube/config/traceon.inc.php:ro
-      # Notre plugin « Notes de contact »
-      - ../app/plugins/traceon_demo:/var/www/html/plugins/traceon_demo:ro
-      # Réglages PHP Traceon (masquage de la version de PHP)
-      - ../app/config/php-traceon.ini:/usr/local/etc/php/conf.d/zz-traceon.ini:ro
     networks:
       - app-net         # pour parler à Nginx et à la base
       - mail-net        # le seul service qui peut parler à GreenMail
@@ -163,6 +159,15 @@ services:
     image: nginx/nginx-prometheus-exporter:1.5.4
     command: ["--nginx.scrape-uri=http://nginx:8081/stub_status"]
     depends_on: [nginx]
+    networks: [mon-net]
+    restart: unless-stopped
+
+  # --- blackbox-exporter : sonde de disponibilité (le Webmail répond-il, et en combien de temps ?) ---
+  blackbox:
+    image: prom/blackbox-exporter:v0.30.0
+    command: ["--config.file=/etc/blackbox/blackbox.yml"]
+    volumes:
+      - ./blackbox/blackbox.yml:/etc/blackbox/blackbox.yml:ro
     networks: [mon-net]
     restart: unless-stopped
 

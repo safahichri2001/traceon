@@ -18,3 +18,11 @@ scrape_configs:
     static_configs: [{ targets: ["loki:3100"] }]
   - job_name: tempo
     static_configs: [{ targets: ["tempo:3200"] }]
+  - job_name: blackbox           # disponibilité du Webmail : sonde HTTP de la page de connexion via Nginx
+    metrics_path: /probe
+    params: { module: [webmail] }
+    static_configs: [{ targets: ["http://nginx/?_task=login"] }]
+    relabel_configs:
+      - { source_labels: [__address__], target_label: __param_target }
+      - { source_labels: [__param_target], target_label: instance }
+      - { target_label: __address__, replacement: "blackbox:9115" }

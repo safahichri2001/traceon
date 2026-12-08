@@ -388,3 +388,23 @@ Explication des cases vides :
 - README (démarrage en 3 commandes), `docs/architecture.md` (§ 4 à 6).
 
 **Récapitulatif des vérifications :** Phase 1 : 48 OK ; Phase 2 : 29 OK ; Phase 3 : 10 OK ; Phase 4 : 22 OK ; Phase 5 : 14 OK.
+
+## 2026-12-08 — Compléments après relecture du cahier des charges
+
+Relecture point par point du cahier des charges : trois écarts trouvés et corrigés.
+
+1. **Containerisation (bloc 1, « déployer l'application »)**
+   - Avant : l'image officielle de Roundcube, avec notre plugin **monté** comme un dossier.
+   - Maintenant : `app/Dockerfile` construit l'image `traceon-webmail` (Roundcube 1.6.22 + plugin `traceon_demo` + configuration Traceon), et Roundcube tourne sans aucun montage.
+   - En CI, le job 3 construit cette image et Trivy l'analyse (`trivy-image-traceon-webmail.json`) ; le job 4 la déploie.
+   - `make up` reconstruit l'image (`--build`).
+2. **Disponibilité (livrable 5 : tableaux de bord de sécurité, disponibilité et performances)**
+   - `blackbox-exporter` (`prom/blackbox-exporter:v0.30.0`) interroge la page de connexion toutes les 15 s : HTTP 200 et formulaire de connexion attendus.
+   - Nouvelle rangée « Disponibilité » : état du Webmail, disponibilité en % sur la période affichée, état de chaque service collecté, temps de réponse de la sonde.
+   - 6e règle « Webmail indisponible ». Test réel : Roundcube arrêté → sonde à 0 → alerte en attente après 15 s, déclenchée après 1 min → mail reçu par alice.
+3. **Pull Requests (déclenchement « commits, Pull Requests et main »)**
+   - Branche `fix/xss` = `vuln/xss` + commit de correction : ❌ sur la faille, ✅ après la correction.
+   - Une Pull Request `fix/xss` → `main` permet de vérifier le déclenchement sur PR (ZAP en mode baseline).
+   - **Cette PR ne doit pas être fusionnée** : elle ferait entrer le commit de la faille dans l'historique de `main`.
+
+Vérifications après ces ajouts : Phase 1 : 48 OK ; Phase 5 : 17 OK.

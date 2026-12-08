@@ -1,7 +1,7 @@
 # Pipeline de sécurité de Traceon (EF-01 à EF-07).
 # Déclenchée à chaque push (toutes les branches) et à chaque Pull Request.
 #
-#   gitleaks ─► semgrep ─► trivy ─► deploy-dast (build, déploiement en test, ZAP) ─► decision
+#   gitleaks ─► semgrep ─► trivy (build de l'image, SCA) ─► deploy-dast (déploiement en test, ZAP) ─► decision
 #
 # Chaque scanner produit un rapport JSON (artefact) sans faire échouer son job.
 # Le job « decision » fusionne les rapports (security/aggregate.py), applique security/policy.yaml
@@ -60,7 +60,7 @@ jobs:
         with: { name: semgrep, path: reports/ }
 
   trivy:
-    name: 3. SCA (Trivy app/ et images)
+    name: 3. SCA et build (Trivy app/, image Traceon)
     needs: semgrep
     runs-on: ubuntu-24.04
     steps:
@@ -70,14 +70,15 @@ jobs:
           mkdir -p reports/trivy
           docker run --rm --user "$(id -u):$(id -g)" -e TRIVY_CACHE_DIR=/tmp/trivy -v "$PWD:/src" -w /src "$TRIVY_IMAGE" \
             fs --quiet --scanners vuln --format json -o reports/trivy/trivy-app.json app/
-      - name: Trivy, images de base (--ignore-unfixed)
+      - name: Build de l'image Traceon du Webmail (app/Dockerfile)
         run: |
-          for img in roundcube/roundcubemail:1.6.22-apache nginx:1.30.8-alpine-otel; do
-            n=$(echo "$img" | cut -d/ -f2- | cut -d: -f1)
-            docker run --rm --user "$(id -u):$(id -g)" -e TRIVY_CACHE_DIR=/tmp/trivy -v "$PWD:/src" -w /src "$TRIVY_IMAGE" \
-              image --quiet --scanners vuln --ignore-unfixed --image-src remote --format json \
-              -o "reports/trivy/trivy-image-$n.json" "$img"
-          done
+          docker build -t traceon-webmail:ci app/
+          docker save traceon-webmail:ci -o reports/trivy/traceon-webmail.tar
+      - name: "Trivy, images déployées (--ignore-unfixed) : notre image et nginx"
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -e TRIVY_CACHE_DIR=/tmp/trivy -v "$PWD:/src" -w /src "$TRIVY_IMAGE"             image --quiet --scanners vuln --ignore-unfixed --format json             -o reports/trivy/trivy-image-traceon-webmail.json --input reports/trivy/traceon-webmail.tar
+          rm reports/trivy/traceon-webmail.tar
+          docker run --rm --user "$(id -u):$(id -g)" -e TRIVY_CACHE_DIR=/tmp/trivy -v "$PWD:/src" -w /src "$TRIVY_IMAGE"             image --quiet --scanners vuln --ignore-unfixed --image-src remote --format json             -o reports/trivy/trivy-image-nginx.json nginx:1.30.8-alpine-otel
       - uses: actions/upload-artifact@v7
         with: { name: trivy, path: reports/ }
 
@@ -96,7 +97,7 @@ jobs:
             echo "ALICE_PASSWORD=$(r)"; echo "BOB_PASSWORD=$(r)"; echo "ALERTS_PASSWORD=$(r)"; } > .env
       - name: Build et déploiement du Webmail (docker compose)
         run: |
-          docker compose -f infra/docker-compose.yml --env-file .env up -d --wait nginx tempo
+          docker compose -f infra/docker-compose.yml --env-file .env up -d --build --wait nginx tempo
           for i in $(seq 1 60); do
             [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)" = "200" ] && break; sleep 3
           done

@@ -29,7 +29,7 @@ help:
 	@echo "  make bruteforce      brute force controle du formulaire de connexion (local)"
 
 up:
-	$(COMPOSE) up -d
+	$(COMPOSE) up -d --build
 
 down:
 	$(COMPOSE) down

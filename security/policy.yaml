@@ -16,9 +16,10 @@ warn_on: [medium]
 block_on_secret: true
 
 # Sources qui ne peuvent qu'AVERTIR, même en critique ou haute.
-# trivy-image : les images de base (roundcube/roundcubemail, nginx) ne sont pas construites par nous.
-# Leurs CVE sont suivies dans le rapport et corrigées en montant de version (Phase 1 : derniers
-# correctifs), mais elles ne bloquent pas un commit de notre code. Mesure du 08/12/2026 :
+# trivy-image : les images déployées (notre image traceon-webmail, construite FROM roundcube/roundcubemail,
+# et nginx). Leurs CVE viennent des paquets système des images officielles, pas de notre code (notre code
+# et nos dépendances sont analysés par trivy-app, qui bloque). Elles sont suivies dans le rapport et
+# corrigées en montant de version (Phase 1 : derniers correctifs), mais ne bloquent pas un commit. Mesure du 08/12/2026 :
 # les 161 CRITICAL/HIGH de l'image Roundcube concernent toutes linux-libc-dev (en-têtes du noyau,
 # jamais exécutés dans un conteneur).
 warn_only_sources: [trivy-image]

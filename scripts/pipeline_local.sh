@@ -2,7 +2,8 @@
 # La pipeline de sécurité, exécutée en local sur la branche courante (mêmes outils et versions que
 # .github/workflows/security.yml). Utilisée par scripts/demo.sh.
 #
-#   1. Gitleaks (secrets, commits de la branche)   2. Semgrep (SAST)   3. Trivy (app/ ; images avec --images)
+#   1. Gitleaks (secrets, commits de la branche)   2. Semgrep (SAST)   3. Trivy (app/ ; avec --images : build de
+#      l'image Traceon app/Dockerfile, puis analyse de cette image et de nginx)
 #   4. ZAP (si --zap : la stack doit tourner)      5. décision : security/aggregate.py + policy.yaml
 # Sorties : reports/pipeline/ (rapports et security-report.md), reports/metrics/traceon_security.prom
 # (lu par Prometheus via node-exporter), annotation dans Grafana si Grafana tourne.
@@ -35,10 +36,11 @@ step "3. SCA : Trivy (app/$( [ $IMAGES = 1 ] && echo ' et images de base'))"
 T="docker run --rm -v trivy-cache:/root/.cache/trivy -v $W:/src -w /src aquasec/trivy:0.77.0"
 $T fs --quiet --scanners vuln --format json -o "$OUT/trivy-app.json" app/
 if [ $IMAGES = 1 ]; then
-  for img in roundcube/roundcubemail:1.6.22-apache nginx:1.30.8-alpine-otel; do
-    n=$(echo "$img" | cut -d/ -f2- | cut -d: -f1)
-    $T image --quiet --scanners vuln --ignore-unfixed --image-src remote --format json -o "$OUT/trivy-image-$n.json" "$img"
-  done
+  docker build -q -t traceon-webmail:local app/ >/dev/null
+  docker save traceon-webmail:local -o "$OUT/traceon-webmail.tar"
+  $T image --quiet --scanners vuln --ignore-unfixed --format json -o "$OUT/trivy-image-traceon-webmail.json" --input "$OUT/traceon-webmail.tar"
+  rm -f "$OUT/traceon-webmail.tar"
+  $T image --quiet --scanners vuln --ignore-unfixed --image-src remote --format json -o "$OUT/trivy-image-nginx.json" nginx:1.30.8-alpine-otel
 fi
 $PY -c "
 import json,glob

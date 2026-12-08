@@ -3,7 +3,8 @@
 #   trafic normal (5 utilisatrices) : CPU 5-7 %, p95 serveur 0,05-0,45 s, 0 % de 5xx, RAM ~40 %
 #   charge forte  (40 utilisatrices) : CPU 36-45 %, p95 0,47 s
 # => CPU > 30 % pendant 1 min (déclenché volontairement par « make load-heavy »),
-#    p95 > 1 s, 5xx > 5 %, RAM > 80 %, plus de 10 échecs de connexion (401) par minute.
+#    p95 > 1 s, 5xx > 5 %, RAM > 80 %, plus de 10 échecs de connexion (401) par minute,
+#    Webmail indisponible (sonde blackbox en échec pendant 1 min).
 # Canal : mail à alice@traceon.local, envoyé par Grafana via GreenMail (lisible dans le Webmail).
 apiVersion: 1
 contactPoints:
@@ -201,6 +202,41 @@ groups:
     annotations:
       summary: Plus de 10 échecs de connexion (HTTP 401) en 1 minute
       description: '{{ printf "%.0f" $values.A.Value }} échecs de connexion en 1 min sur le formulaire Roundcube : brute force probable.'
+    labels:
+      severity: critical
+      projet: traceon
+  - uid: traceon-indisponible
+    title: Webmail indisponible
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+      datasourceUid: prometheus
+      model:
+        refId: A
+        expr: 1 - min(probe_success{job="blackbox"})
+        instant: true
+        intervalMs: 15000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0
+    noDataState: Alerting
+    execErrState: Error
+    for: 1m
+    annotations:
+      summary: Le Webmail ne répond plus (page de connexion)
+      description: La sonde HTTP de http://nginx/?_task=login échoue depuis au moins 1 minute.
     labels:
       severity: critical
       projet: traceon

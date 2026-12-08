@@ -1,0 +1,10 @@
+# Sonde de disponibilité : la page de connexion du Webmail doit répondre en HTTP 200
+# et contenir le formulaire de connexion (sinon le Webmail est considéré indisponible).
+modules:
+  webmail:
+    prober: http
+    timeout: 10s
+    http:
+      method: GET
+      valid_status_codes: [200]
+      fail_if_body_not_matches_regexp: ['name="_pass"']

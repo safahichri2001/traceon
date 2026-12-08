@@ -1,0 +1,4 @@
+# Seuls config/ et plugins/ entrent dans l'image
+*
+!config/
+!plugins/
