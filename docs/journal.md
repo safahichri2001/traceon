@@ -40,3 +40,44 @@ Machine : 32 Go de RAM (Docker Desktop en utilise jusqu'à 15,5 Go), environ 42 
 **Fait :** création du dépôt public `safahichri2001/traceon` (vide, sans README ni licence, pour éviter un conflit avec le premier commit local), ajout du remote `origin`, puis `git push -u origin main`. L'authentification passe par le Git Credential Manager, installé avec Git pour Windows.
 
 **Résultat :** `scripts/verify_phase0.sh` donne **28 OK, 0 ÉCHEC**. La Phase 0 est terminée.
+
+---
+
+## 2026-12-08 — Phase 1 : le Webmail
+
+### Étape 1 : comprendre Roundcube, choisir les composants
+
+**Fait :** explication du fonctionnement de Roundcube. C'est une interface web en PHP : elle lit les mails en IMAP, les envoie en SMTP et garde ses sessions dans une base de données.
+
+**Décisions** (justifiées dans `docs/architecture.md`) :
+- serveur mail de test : **GreenMail** (SMTP + IMAP en un conteneur) ;
+- base de données : **PostgreSQL** dans un conteneur séparé.
+
+### Étape 2 : docker compose du Webmail
+
+**Fait :**
+- `infra/docker-compose.yml` avec 4 services : `greenmail`, `db`, `roundcube` et `nginx` (en image `-otel`, déjà prête pour les traces de la Phase 4) ;
+- `infra/nginx/default.conf` pour le reverse proxy ;
+- `app/config/traceon.inc.php` pour forcer le SMTP authentifié ;
+- 3 variables ajoutées à `.env.example` ;
+- `scripts/verify_phase1.sh`.
+
+**À savoir :** GreenMail garde les mails **en mémoire**. Ils sont **perdus à chaque redémarrage** du conteneur (les comptes, eux, sont recréés depuis la configuration).
+
+**Problèmes et solutions :**
+- **Impossible de télécharger les images** (`TLS handshake timeout` vers Docker Hub), alors que Docker Hub répondait depuis Windows. Cause : le routeur Wi-Fi distribue des adresses IPv6, mais l'IPv6 ne fonctionne pas vers Internet (Docker Hub répond en 0,4 s en IPv4, aucune réponse en IPv6). Le proxy de Docker Desktop tentait l'IPv6 et restait bloqué.
+  - Solution : désactivation de l'IPv6 sur la carte Wi-Fi (`Disable-NetAdapterBinding -Name "Wi-Fi" -ComponentID ms_tcpip6`, en administrateur, réversible avec `Enable-NetAdapterBinding`).
+- **L'image GreenMail désactive l'authentification par défaut** (`-Dgreenmail.auth.disabled`). Solution : redéfinir toutes les options (`GREENMAIL_OPTS`) pour ne déclarer qu'alice et bob, avec vérification des mots de passe.
+- **GreenMail crée un compte à la réception d'un mail pour une adresse inconnue** (mot de passe = l'adresse). Aucune option ne le désactive en 2.1.3. Découvert par un test de `verify_phase1.sh` (17 OK, 1 ÉCHEC), puis confirmé dans les logs. On a aussi constaté que le SMTP sans authentification était accepté et que l'API d'administration était joignable depuis les autres conteneurs.
+  - Solution :
+    - réseau interne `mail-net` réservé à Roundcube et GreenMail ;
+    - aucun port GreenMail publié ;
+    - API limitée à 127.0.0.1 ;
+    - SMTP authentifié par Roundcube.
+
+    Détails et risque résiduel dans `docs/architecture.md`.
+- **Envoi SMTP authentifié par Roundcube** : prouvé en activant ponctuellement `smtp_debug`. Le journal montre `AUTH LOGIN`, puis `235 Authentication Succeeded`, puis `MAIL FROM:<alice@traceon.local>`, avec le mot de passe masqué. `smtp_debug` a été remis à `false`.
+- **Git Bash convertit les chemins `/var/...`** en chemins Windows avant de les passer à `docker exec`. Solution : `export MSYS_NO_PATHCONV=1` dans le script (sans effet sous Linux).
+- Le mot de passe PostgreSQL du `.env` local s'est affiché dans une sortie de diagnostic. Il a été régénéré et la base recréée (`down -v`). Il n'avait jamais été commité.
+
+**Résultat :** `scripts/verify_phase1.sh` donne **29 OK, 0 ÉCHEC**. Une contre-épreuve confirme que les tests de blocage sont fiables : depuis Nginx, la même commande `nc` réussit vers Roundcube et échoue vers GreenMail.
