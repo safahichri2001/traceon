@@ -23,6 +23,11 @@ class traceon_demo extends rcube_plugin
     const MAX_SEARCH = 100;   // longueur maximale du terme recherché
     const MAX_ROWS   = 50;    // nombre maximal de notes affichées
 
+    // TRACEON-DEMO: faille volontaire (secret dans le code) : clé d'API d'un service de notification,
+    // écrite en dur au lieu d'être lue dans la configuration ou l'environnement. Elle partirait sur
+    // GitHub avec le code. La valeur est FICTIVE (aucun service réel) : elle sert uniquement à Gitleaks.
+    const NOTIFY_API_KEY = 'tr_live_8Kq2Zp7Wm4Xv9Bn3Rt6Yc1Hd5Jf0LgQ';
+
     /** @var rcmail */
     private $rc;
 
