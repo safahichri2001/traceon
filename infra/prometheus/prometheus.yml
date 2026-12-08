@@ -1,0 +1,20 @@
+# Prometheus : collecte des métriques toutes les 15 s (EF-08, EF-09).
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus          # Prometheus lui-même
+    static_configs: [{ targets: ["localhost:9090"] }]
+  - job_name: node                # CPU, RAM, disque de la machine (node-exporter) + métriques de la pipeline
+    static_configs: [{ targets: ["node-exporter:9100"] }]
+  - job_name: cadvisor            # CPU et RAM de chaque conteneur
+    static_configs: [{ targets: ["cadvisor:8080"] }]
+  - job_name: nginx               # connexions et requêtes Nginx (stub_status)
+    static_configs: [{ targets: ["nginx-exporter:9113"] }]
+  - job_name: alloy               # métriques tirées des logs Nginx : temps de réponse, codes HTTP
+    static_configs: [{ targets: ["alloy:12345"] }]
+  - job_name: loki
+    static_configs: [{ targets: ["loki:3100"] }]
+  - job_name: tempo
+    static_configs: [{ targets: ["tempo:3200"] }]

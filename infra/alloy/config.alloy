@@ -1,0 +1,71 @@
+// Grafana Alloy : agent qui lit les logs des conteneurs Traceon et les envoie à Loki (EF-10).
+// Pour Nginx, il en tire aussi des métriques (temps de réponse, codes HTTP) lues par Prometheus (EF-09).
+
+// 1. Trouver les conteneurs du projet « traceon » (via le socket Docker, en lecture)
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "traceon" {
+  targets = discovery.docker.containers.targets
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    regex         = "traceon"
+    action        = "keep"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+}
+
+// 2. Lire leurs logs
+loki.source.docker "traceon" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.traceon.output
+  forward_to = [loki.process.nginx.receiver]
+}
+
+// 3. Logs Nginx : extraire méthode, code HTTP et temps de réponse, et compter
+loki.process "nginx" {
+  stage.match {
+    selector = "{service=\"nginx\"} |~ \"rt=\""
+
+    stage.regex {
+      expression = "\"(?P<method>[A-Z]+) (?P<path>\\S+) HTTP/[0-9.]+\" (?P<status>\\d{3}) .* rt=(?P<rt>[0-9.]+)"
+    }
+    // method et status deviennent des étiquettes (peu de valeurs possibles)
+    stage.labels {
+      values = { method = "", status = "" }
+    }
+    stage.metrics {
+      metric.histogram {
+        name        = "nginx_http_request_duration_seconds"
+        description = "Temps de réponse Nginx (champ rt= des logs)"
+        source      = "rt"
+        prefix      = "traceon_"
+        buckets     = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]
+      }
+      metric.counter {
+        name        = "nginx_http_requests_total"
+        description = "Requêtes Nginx, par méthode et code HTTP"
+        prefix      = "traceon_"
+        match_all   = true
+        action      = "inc"
+      }
+    }
+  }
+  forward_to = [loki.write.local.receiver]
+}
+
+// 4. Envoi à Loki
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

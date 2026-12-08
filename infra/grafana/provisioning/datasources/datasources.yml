@@ -1,0 +1,26 @@
+# Sources de données de Grafana, créées au démarrage (rien à cliquer).
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    url: http://prometheus:9090
+    isDefault: true
+  - name: Loki
+    uid: loki
+    type: loki
+    url: http://loki:3100
+    jsonData:
+      # Lien « log -> trace » : le champ trace= des logs Nginx ouvre la trace dans Tempo
+      derivedFields:
+        - name: trace
+          matcherRegex: "trace=(\\w+)"
+          datasourceUid: tempo
+          url: "$${__value.raw}"
+  - name: Tempo
+    uid: tempo
+    type: tempo
+    url: http://tempo:3200
+    jsonData:
+      tracesToLogsV2:
+        datasourceUid: loki

@@ -15,7 +15,7 @@ else
   BASH := bash
 endif
 
-.PHONY: help up down ps logs verify
+.PHONY: help up down ps logs verify load load-heavy bruteforce
 
 help:
 	@echo "Cibles disponibles :"
@@ -24,6 +24,9 @@ help:
 	@echo "  make ps              liste les conteneurs et leur etat"
 	@echo "  make logs            affiche les logs en continu"
 	@echo "  make verify PHASE=N  lance scripts/verify_phaseN.sh"
+	@echo "  make load            trafic normal k6 (2 min)"
+	@echo "  make load-heavy      charge forte k6 (2 min 30)"
+	@echo "  make bruteforce      brute force controle du formulaire de connexion (local)"
 
 up:
 	$(COMPOSE) up -d
@@ -39,3 +42,13 @@ logs:
 
 verify:
 	$(BASH) scripts/verify_phase$(PHASE).sh
+
+# Tests de charge et brute force : uniquement vers le conteneur local (127.0.0.1:8080)
+load:
+	$(BASH) -c 'set -a; . ./.env; k6 run -e ALICE_PASSWORD="$$ALICE_PASSWORD" load-tests/k6-scenario.js'
+
+load-heavy:
+	$(BASH) -c 'set -a; . ./.env; k6 run -e PROFILE=forte -e ALICE_PASSWORD="$$ALICE_PASSWORD" load-tests/k6-scenario.js'
+
+bruteforce:
+	$(BASH) load-tests/bruteforce.sh 40 0.5
