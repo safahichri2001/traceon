@@ -1,0 +1,73 @@
+# Plan ZAP (Automation Framework) : scan ACTIF authentifié de la page Notes.
+# Lancé par security/zap/zap_scan.sh active, qui fournit :
+#   - le cookie de session d'alice (ZAP_AUTH_HEADER*, ajouté par ZAP à toutes ses requêtes vers « nginx ») ;
+#   - le jeton de session Roundcube (variable TRACEON_TOKEN, utilisée ci-dessous).
+# Utilisé sur main et sur les branches vuln/*.
+#
+# Périmètre : PAS d'exploration automatique (spider). Roundcube sert toutes ses pages sur le même
+# chemin « / » et les distingue par le paramètre ?_task=... ; or un contexte ZAP se délimite sur le
+# chemin de l'URL, pas sur ses paramètres (vérifié : le motif « http://nginx/ » inclut
+# « http://nginx/?_task=notes », un motif portant sur « ?_task=notes » ne correspond à rien).
+# On donne donc à ZAP la liste exacte des requêtes de la page Notes (job requestor) :
+# il n'attaque qu'elles, ne touche pas au reste de Roundcube et ne peut pas se déconnecter.
+
+env:
+  contexts:
+    - name: traceon
+      urls:
+        - "http://nginx/"
+      includePaths:
+        - "http://nginx/.*"
+  parameters:
+    failOnError: true
+    progressToStdout: true
+
+jobs:
+  - type: passiveScan-config
+    parameters:
+      maxAlertsPerRule: 10
+
+  # Les 3 requêtes de la page Notes : affichage, recherche (paramètre _search),
+  # enregistrement d'une note (paramètres _contact et _note, avec le jeton _token).
+  - type: requestor
+    requests:
+      - url: "http://nginx/?_task=notes"
+        method: GET
+      - url: "http://nginx/?_task=notes&_search=traceon"
+        method: GET
+      - url: "http://nginx/?_task=notes&_action=save"
+        method: POST
+        # Sans cet en-tête, PHP ne remplit pas $_POST : la requête arriverait « vide »
+        headers:
+          - "Content-Type: application/x-www-form-urlencoded"
+        data: "_token=${TRACEON_TOKEN}&_contact=bob%40traceon.local&_note=Note+de+test+ZAP"
+
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 2
+
+  # Attaques (injections SQL, XSS, etc.) sur chaque paramètre de ces requêtes.
+  # _token est dans la liste par défaut des jetons anti-CSRF de ZAP : il n'est pas attaqué
+  # et reste valide, donc les POST d'enregistrement ne sont pas rejetés par Roundcube.
+  - type: activeScan
+    parameters:
+      context: traceon
+      maxScanDurationInMins: 20   # garde-fou
+    policyDefinition:
+      defaultStrength: medium
+      defaultThreshold: medium
+
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 2
+
+  - type: report
+    parameters:
+      template: traditional-json
+      reportDir: /zap/wrk
+      reportFile: zap-active.json
+  - type: report
+    parameters:
+      template: traditional-html
+      reportDir: /zap/wrk
+      reportFile: zap-active.html

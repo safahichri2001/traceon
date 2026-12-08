@@ -1,0 +1,48 @@
+# Plan ZAP (Automation Framework) : scan BASELINE authentifié de la page Notes.
+# Analyse PASSIVE uniquement (aucune attaque) des réponses aux requêtes de la page Notes :
+# rapide, pour les Pull Requests ordinaires. Même authentification et mêmes requêtes que
+# plan-active.yaml (voir ce fichier pour le choix « pas de spider »).
+
+env:
+  contexts:
+    - name: traceon
+      urls:
+        - "http://nginx/"
+      includePaths:
+        - "http://nginx/.*"
+  parameters:
+    failOnError: true
+    progressToStdout: true
+
+jobs:
+  - type: passiveScan-config
+    parameters:
+      maxAlertsPerRule: 10
+
+  - type: requestor
+    requests:
+      - url: "http://nginx/?_task=notes"
+        method: GET
+      - url: "http://nginx/?_task=notes&_search=traceon"
+        method: GET
+      - url: "http://nginx/?_task=notes&_action=save"
+        method: POST
+        # Sans cet en-tête, PHP ne remplit pas $_POST : la requête arriverait « vide »
+        headers:
+          - "Content-Type: application/x-www-form-urlencoded"
+        data: "_token=${TRACEON_TOKEN}&_contact=bob%40traceon.local&_note=Note+de+test+ZAP"
+
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 2
+
+  - type: report
+    parameters:
+      template: traditional-json
+      reportDir: /zap/wrk
+      reportFile: zap-baseline.json
+  - type: report
+    parameters:
+      template: traditional-html
+      reportDir: /zap/wrk
+      reportFile: zap-baseline.html

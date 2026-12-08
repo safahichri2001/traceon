@@ -16,3 +16,10 @@ $config['smtp_debug'] = false;
 
 // --- Interface ---
 $config['language'] = 'fr_FR';
+
+// --- Session ---
+// Durée d'inactivité avant déconnexion, en minutes (défaut Roundcube : 10).
+// Portée à 60 pour l'environnement de TEST : le scan DAST réutilise le cookie de session
+// d'alice et ne sait pas se reconnecter ; Roundcube renouvelle son cookie d'authentification
+// par tranches liées à cette durée. En production, on garderait une valeur courte.
+$config['session_lifetime'] = 60;
