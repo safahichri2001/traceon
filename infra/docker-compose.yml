@@ -27,6 +27,10 @@ services:
         -Dgreenmail.users.login=email
         -Dgreenmail.users=alice:${ALICE_PASSWORD:?}@traceon.local,bob:${BOB_PASSWORD:?}@traceon.local
       TZ: ${TZ}
+    # Démarrage direct de Java, sans le script de l'image (run_greenmail.sh) : ce script affiche
+    # sa ligne de commande dans les logs, donc GREENMAIL_OPTS et les mots de passe en clair.
+    # ($$ : le « $ » est transmis tel quel au shell du conteneur, et non interprété par compose.)
+    entrypoint: ["sh", "-c", "exec java $$JAVA_OPTS $$GREENMAIL_OPTS -jar /home/greenmail/greenmail-standalone.jar"]
     networks:
       - mail-net        # aucun autre réseau, aucun port publié sur le PC
     restart: unless-stopped
