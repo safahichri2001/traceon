@@ -165,3 +165,25 @@ Impact démontré sur `vuln/sqli` : la recherche `x') OR 1=1 --` affiche à alic
 | idem | idem | CVE-2021-3603 | HIGH | 6.5.0 |
 
 `verify_phase1.sh` sur `vuln/dependency` donne 46 OK, 0 ÉCHEC : la dépendance déclarée ne change pas le fonctionnement. **Les 5 branches sont prêtes.**
+
+### Décision de périmètre : retrait de la partie IA
+
+**Décidé :** la partie IA (Isolation Forest et score `traceon_anomaly_score`) est retirée du projet.
+
+**Pourquoi :**
+- elle n'est pas exigée par le cahier des charges ;
+- elle ajoutait un service, un modèle à entraîner et une phase entière ;
+- une règle d'alerte est plus simple à expliquer et à vérifier qu'un score d'anomalie.
+
+**Exigence couverte autrement :** « détecter les anomalies et générer des alertes » passe par des **règles d'alerte Grafana** (Phase 5) :
+- latence p95 élevée ;
+- taux d'erreurs 5xx ;
+- CPU élevé, RAM élevée ;
+- rafale d'échecs de connexion (HTTP 401 dans les logs Nginx, dans Loki) pour le brute force.
+
+Seuils calibrés sur un trafic normal mesuré avec k6. Le dashboard aura une rangée « Anomalies et incidents » à la place de la rangée « IA ». Détails dans `docs/architecture.md` § 0.
+
+**Conséquences :**
+- les phases passent de 0-7 à **0-6** (l'ancienne Phase 5 « IA » disparaît, les suivantes sont renumérotées) ;
+- le script de brute force contrôlé est rattaché à la Phase 4 (monitoring) ;
+- le dossier `ai/` est supprimé, et `verify_phase0.sh` ne le vérifie plus.

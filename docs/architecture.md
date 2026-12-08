@@ -4,6 +4,31 @@ Ce document décrit l'architecture technique de Traceon et justifie les choix fa
 
 ---
 
+## 0. Choix de périmètre : détection des anomalies par des règles, sans IA
+
+**Décision (2026-12-08) :** la partie IA prévue au départ est **retirée**. Il s'agissait d'un service Python qui calculait un score d'anomalie avec un modèle Isolation Forest, entraîné sur les métriques Prometheus.
+
+**Pourquoi :**
+- **Elle n'est pas exigée par le cahier des charges.** L'exigence est de *détecter les anomalies et générer des alertes* (EF-11, EF-12), sans imposer de méthode.
+- **Simplicité.** Elle supprime un service, un modèle à entraîner et à évaluer, et une phase entière du projet. Le temps gagné va aux exigences obligatoires.
+- **Explicabilité.** Une règle (« plus de N échecs de connexion par minute ») se justifie et se vérifie directement. Un score d'anomalie demande d'expliquer le modèle, ses données d'entraînement et son seuil.
+
+**Comment l'exigence reste couverte :** par des **règles d'alerte Grafana** (Phase 5), provisionnées en fichiers dans le dépôt.
+
+| Règle | Source | Anomalie détectée |
+|---|---|---|
+| Latence p95 élevée | Prometheus (métriques Nginx) | Application lente : surcharge, scan, attaque |
+| Taux d'erreurs 5xx | Prometheus (métriques Nginx) | Application en erreur |
+| CPU élevé | Prometheus (cAdvisor, node-exporter) | Saturation du processeur |
+| RAM élevée | Prometheus (cAdvisor, node-exporter) | Saturation de la mémoire |
+| Rafale d'échecs de connexion | Loki (logs Nginx : POST de connexion en HTTP 401) | Brute force sur le formulaire de connexion |
+
+Les seuils seront calibrés à partir d'un trafic **normal** mesuré avec k6 (Phase 4), pour éviter les fausses alertes. Le dashboard Grafana regroupe ces signaux dans une rangée « **Anomalies et incidents** », à côté des rangées Sécurité et Performance.
+
+La règle « brute force » s'appuie sur un comportement vérifié en Phase 1 : Roundcube répond **HTTP 401** à chaque connexion échouée (test « mauvais mot de passe refusé (401) » de `verify_phase1.sh`), et chaque réponse passe par Nginx, dont les logs iront dans Loki.
+
+---
+
 ## 1. Application en test : le Webmail (Phase 1)
 
 ### Vue d'ensemble

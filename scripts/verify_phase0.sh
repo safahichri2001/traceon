@@ -41,7 +41,7 @@ check "k6 installé"                k6 version
 check "Python >= 3.11"             python_ok
 
 echo "== 2. Structure du dépôt"
-for d in .github/workflows app infra security ai load-tests scripts docs; do
+for d in .github/workflows app infra security load-tests scripts docs; do
   check "dossier $d/" test -d "$d"
 done
 for f in Makefile README.md .gitignore .gitattributes .env.example docs/journal.md; do
