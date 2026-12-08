@@ -8,6 +8,9 @@
 #
 # Usage : load-tests/bruteforce.sh [nombre_essais] [pause_en_secondes]     (défaut : 40 essais, 0,5 s)
 set -eu
+# Sous Git Bash, MSYS_NO_PATHCONV=1 (hérité d'un script appelant) casse « curl -o /dev/null » (code 23)
+# et arrêterait le script après le premier essai : on le retire ici.
+unset MSYS_NO_PATHCONV
 N="${1:-40}"
 PAUSE="${2:-0.5}"
 WEB="http://127.0.0.1:8080"     # ne jamais changer : uniquement notre conteneur local
