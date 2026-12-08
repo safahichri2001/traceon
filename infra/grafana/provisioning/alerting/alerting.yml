@@ -1,0 +1,206 @@
+# Alerting Grafana de Traceon (EF-12), provisionné en fichier.
+# Seuils calibrés le 08/12/2026 sur des mesures réelles (k6) :
+#   trafic normal (5 utilisatrices) : CPU 5-7 %, p95 serveur 0,05-0,45 s, 0 % de 5xx, RAM ~40 %
+#   charge forte  (40 utilisatrices) : CPU 36-45 %, p95 0,47 s
+# => CPU > 30 % pendant 1 min (déclenché volontairement par « make load-heavy »),
+#    p95 > 1 s, 5xx > 5 %, RAM > 80 %, plus de 10 échecs de connexion (401) par minute.
+# Canal : mail à alice@traceon.local, envoyé par Grafana via GreenMail (lisible dans le Webmail).
+apiVersion: 1
+contactPoints:
+- orgId: 1
+  name: mail-alice
+  receivers:
+  - uid: mail-alice
+    type: email
+    settings:
+      addresses: alice@traceon.local
+      singleEmail: true
+policies:
+- orgId: 1
+  receiver: mail-alice
+  group_by:
+  - alertname
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+groups:
+- orgId: 1
+  name: traceon
+  folder: Traceon
+  interval: 30s
+  rules:
+  - uid: traceon-latence-p95
+    title: Latence p95 élevée
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+      datasourceUid: prometheus
+      model:
+        refId: A
+        expr: histogram_quantile(0.95, sum by (le) (rate(traceon_nginx_http_request_duration_seconds_bucket[1m])))
+        instant: true
+        intervalMs: 15000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 1
+    noDataState: OK
+    execErrState: Error
+    for: 1m
+    annotations:
+      summary: Temps de réponse p95 de Nginx au-dessus du seuil
+      description: p95 = {{ humanizeDuration $values.A.Value }} (seuil 1 s). Surcharge, scan ou attaque possible.
+    labels:
+      severity: warning
+      projet: traceon
+  - uid: traceon-erreurs-5xx
+    title: Taux d'erreurs 5xx
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+      datasourceUid: prometheus
+      model:
+        refId: A
+        expr: 100 * sum(rate(traceon_nginx_http_requests_total{status=~"5.."}[2m])) / sum(rate(traceon_nginx_http_requests_total[2m]))
+        instant: true
+        intervalMs: 15000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 5
+    noDataState: OK
+    execErrState: Error
+    for: 1m
+    annotations:
+      summary: Plus de 5 % des réponses Nginx sont des erreurs 5xx
+      description: Taux de 5xx = {{ printf "%.1f" $values.A.Value }} %. L'application est en erreur.
+    labels:
+      severity: critical
+      projet: traceon
+  - uid: traceon-cpu
+    title: CPU élevé
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+      datasourceUid: prometheus
+      model:
+        refId: A
+        expr: 100 * (1 - avg(rate(node_cpu_seconds_total{mode="idle"}[1m])))
+        instant: true
+        intervalMs: 15000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 30
+    noDataState: OK
+    execErrState: Error
+    for: 1m
+    annotations:
+      summary: CPU de la machine au-dessus du seuil
+      description: CPU = {{ printf "%.0f" $values.A.Value }} % (seuil 30 %).
+    labels:
+      severity: warning
+      projet: traceon
+  - uid: traceon-ram
+    title: RAM élevée
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+      datasourceUid: prometheus
+      model:
+        refId: A
+        expr: 100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)
+        instant: true
+        intervalMs: 15000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 80
+    noDataState: OK
+    execErrState: Error
+    for: 2m
+    annotations:
+      summary: RAM de la machine au-dessus de 80 %
+      description: RAM utilisée = {{ printf "%.0f" $values.A.Value }} %.
+    labels:
+      severity: warning
+      projet: traceon
+  - uid: traceon-brute-force
+    title: Rafale d'échecs de connexion (brute force)
+    condition: C
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+      datasourceUid: loki
+      model:
+        refId: A
+        expr: sum(count_over_time({service="nginx"} |= "POST /?_task=login" |= "\" 401 " [1m]))
+        queryType: instant
+        intervalMs: 15000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 10
+    noDataState: OK
+    execErrState: Error
+    for: 0s
+    annotations:
+      summary: Plus de 10 échecs de connexion (HTTP 401) en 1 minute
+      description: '{{ printf "%.0f" $values.A.Value }} échecs de connexion en 1 min sur le formulaire Roundcube : brute force probable.'
+    labels:
+      severity: critical
+      projet: traceon

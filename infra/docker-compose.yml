@@ -25,6 +25,8 @@ services:
       GREENMAIL_OPTS: >-
         -Dgreenmail.setup.test.smtp
         -Dgreenmail.setup.test.imap
+        -Dgreenmail.smtps.hostname=0.0.0.0
+        -Dgreenmail.smtps.port=465
         -Dgreenmail.hostname=0.0.0.0
         -Dgreenmail.api.hostname=127.0.0.1
         -Dgreenmail.users.login=email
@@ -209,12 +211,15 @@ services:
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       # Alertes envoyées par mail à alice, via GreenMail (SMTP authentifié, compte dédié)
       GF_SMTP_ENABLED: "true"
-      GF_SMTP_HOST: greenmail:3025
+      # SMTPS (SMTP chiffré, port 465) : Grafana refuse d'envoyer un mot de passe sans chiffrement,
+      # et n'utilise le TLS direct que sur le port 465.
+      # Certificat autosigné de GreenMail : vérification désactivée (réseau interne mail-net uniquement).
+      GF_SMTP_HOST: greenmail:465
+      GF_SMTP_SKIP_VERIFY: "true"
       GF_SMTP_USER: alerts@traceon.local
       GF_SMTP_PASSWORD: ${ALERTS_PASSWORD:?}
       GF_SMTP_FROM_ADDRESS: alerts@traceon.local
       GF_SMTP_FROM_NAME: Traceon Alertes
-      GF_SMTP_STARTTLS_POLICY: NoStartTLS
       TZ: ${TZ}
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
