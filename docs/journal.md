@@ -81,3 +81,33 @@ Machine : 32 Go de RAM (Docker Desktop en utilise jusqu'à 15,5 Go), environ 42 
 - Le mot de passe PostgreSQL du `.env` local s'est affiché dans une sortie de diagnostic. Il a été régénéré et la base recréée (`down -v`). Il n'avait jamais été commité.
 
 **Résultat :** `scripts/verify_phase1.sh` donne **29 OK, 0 ÉCHEC**. Une contre-épreuve confirme que les tests de blocage sont fiables : depuis Nginx, la même commande `nc` réussit vers Roundcube et échoue vers GreenMail.
+
+### Étape 3 : le plugin `traceon_demo` (« Notes de contact »)
+
+**Contrôles avant publication** (sortie réelle) :
+- `git log --all -- .env` ne renvoie rien ;
+- aucun des mots de passe du `.env` n'apparaît dans `git log --all -p`.
+
+Le mot de passe Grafana du `.env`, encore à la valeur factice `change-me`, a été remplacé par une valeur aléatoire. Les 3 commits de l'étape 2 ont ensuite été poussés.
+
+**Fait :**
+- plugin dans `app/plugins/traceon_demo/` : ajout d'une note sur un contact et recherche dans ses notes ;
+- table `traceon_contact_notes` créée par le plugin ;
+- interface passée en français (`language = fr_FR`) ;
+- 16 tests ajoutés à `verify_phase1.sh`.
+
+**Protections** (détail dans `docs/architecture.md` § 2) :
+- P1 : requêtes paramétrées ;
+- P2 : filtrage à l'entrée et échappement `rcube::Q()` à la sortie ;
+- P3 : POST et jeton CSRF ;
+- P4 : filtrage sur `user_id`.
+
+**Problèmes et solutions :**
+- `rcube_db::limitquery()` ne « déplie » pas un tableau de paramètres, contrairement à `query()`. Solution : l'appeler avec `...$params`. Repéré en lisant le code de Roundcube avant d'écrire le plugin.
+- Premier passage des tests : **39 OK, 6 ÉCHEC**. Il s'agissait de suppositions fausses dans les tests, pas de failles :
+  - **XSS** : Roundcube retire les balises dès la lecture (`get_input_string` applique `strip_tags`), donc `<script>` n'atteignait jamais l'affichage. Les deux couches (entrée et sortie) sont désormais testées séparément ; pour la sortie, une note HTML est insérée directement en base.
+  - **CSRF** : les requêtes étaient bien refusées (page « Échec de vérification de la demande », 0 ligne en base, log `Request security check failed`), mais la page d'erreur de Roundcube répond `200`. Les tests vérifient maintenant le refus et l'absence d'enregistrement, et le plugin renvoie un vrai `403` quand c'est lui qui refuse.
+  - Le formulaire contenait bien le jeton, mais un saut de ligne coupait la détection par `grep`.
+- Les notes de test s'accumulent dans les comptes d'alice et de bob à chaque exécution du script (marqueur horodaté). C'est sans conséquence, et la commande `down -v` remet la base à zéro.
+
+**Résultat :** base recréée à vide, puis `scripts/verify_phase1.sh` donne **46 OK, 0 ÉCHEC**. **La Phase 1 est terminée.**

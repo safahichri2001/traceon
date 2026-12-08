@@ -40,7 +40,7 @@ docs/                architecture.md, journal.md, rapport
 ## Avancement
 
 - [x] Phase 0 : préparation
-- [ ] Phase 1 : le Webmail
+- [x] Phase 1 : le Webmail (http://127.0.0.1:8080, comptes `alice@traceon.local` et `bob@traceon.local`)
 - [ ] Phase 2 : pipeline de sécurité
 - [ ] Phase 3 : gestion des vulnérabilités et blocage
 - [ ] Phase 4 : monitoring

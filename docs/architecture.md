@@ -101,3 +101,59 @@ Ce comportement est codé en dur. Sur les 36 options reconnues par la version 2.
 - il ne concerne pas les scénarios de Traceon (le brute force de la Phase 5 vise le formulaire de connexion avec le compte d'alice).
 
 **Vérification automatique :** `scripts/verify_phase1.sh`, section 2 « Segmentation réseau ».
+
+---
+
+## 2. Le plugin `traceon_demo` : « Notes de contact »
+
+### Fonctionnalité
+
+Le plugin ajoute un bouton **Notes** dans la barre de menu de Roundcube (`./?_task=notes`). L'utilisatrice connectée peut :
+- ajouter une note sur un contact (adresse e-mail et texte) ;
+- rechercher dans ses notes (dans l'adresse ou dans le texte). Le terme recherché est réaffiché (« Résultats pour « … » : n »).
+
+Le code est dans `app/plugins/traceon_demo/`. Il est monté dans le conteneur Roundcube et activé par `ROUNDCUBEMAIL_PLUGINS`. **Le code de Roundcube lui-même n'est pas modifié.**
+
+| Fichier | Rôle |
+|---|---|
+| `traceon_demo.php` | La logique : actions `index` (page) et `save` (enregistrement), requêtes SQL, rendu HTML |
+| `skins/elastic/templates/notes.html` | Le gabarit de page (thème Elastic) |
+| `skins/elastic/traceon_demo.css` | L'icône du bouton et la mise en page |
+| `localization/fr_FR.inc`, `en_US.inc` | Les textes de l'interface |
+
+### Stockage
+
+Table `traceon_contact_notes` dans la base PostgreSQL de Roundcube. Le plugin la **crée lui-même** (`CREATE TABLE IF NOT EXISTS`) au premier affichage :
+
+| Colonne | Type | Rôle |
+|---|---|---|
+| `note_id` | `SERIAL` (clé primaire) | Identifiant |
+| `user_id` | `INTEGER`, clé étrangère vers `users` (`ON DELETE CASCADE`) | Propriétaire de la note |
+| `contact_email` | `VARCHAR(255)` | Le contact |
+| `note` | `TEXT`, `CHECK (char_length(note) <= 1000)` | Le texte |
+| `created` | `TIMESTAMP WITH TIME ZONE` | Date de création |
+
+### Les protections (version de la branche `main`)
+
+Elles sont repérées dans le code par `[P1]` à `[P4]`. En Phase 2, les branches `vuln/sqli`, `vuln/xss` et `vuln/csrf` retireront volontairement P1, P2 et P3. Le pipeline devra alors les détecter.
+
+| | Attaque visée | Protection | Ce que la branche `vuln/*` retirera |
+|---|---|---|---|
+| **P1** | Injection SQL | Requêtes **paramétrées** : `$db->query('... WHERE user_id = ? AND note ILIKE ?', $uid, $like)`. L'API `rcube_db` remplace chaque `?` par la valeur échappée (`PDO::quote`). Les jokers `%` et `_` tapés par l'utilisatrice sont neutralisés. | Le terme est collé directement dans la chaîne SQL. |
+| **P2** | XSS (Cross-Site Scripting) | Deux couches. **Entrée** : `get_input_string(..., $allow_html = false)` retire les balises (`strip_tags`). **Sortie**, la couche principale : chaque texte affiché passe par `rcube::Q()` (`htmlspecialchars`), et la valeur du champ de recherche par `html_inputfield`, qui échappe aussi. | `$allow_html = true` et affichage sans `rcube::Q()`. |
+| **P3** | CSRF (Cross-Site Request Forgery) | L'enregistrement n'accepte que **POST**, avec le **jeton de session** `_token` placé en champ caché du formulaire et vérifié par `check_request()`. Un GET (lien ou image piégés) est refusé avec un code 403. Le cœur de Roundcube vérifie lui aussi le jeton de tout POST. | Enregistrement accepté en GET, sans vérification du jeton. |
+| **P4** | Accès aux données d'autrui (IDOR) | Chaque requête filtre sur `user_id`, lu **dans la session** et jamais dans le formulaire. | (conservée) |
+
+Mesures complémentaires :
+- validation de l'adresse e-mail (`rcube_utils::check_email`) ;
+- longueur des notes (1000) et de la recherche (100) limitées ;
+- schéma *Post/Redirect/Get* après l'enregistrement ;
+- message de confirmation choisi dans une liste blanche (aucun texte venant de l'URL n'est affiché).
+
+**À noter (constaté pendant les tests) :** la page d'erreur de Roundcube après un échec de jeton répond `200`, et non `403`. Le refus est réel : la page « Échec de vérification de la demande » s'affiche, rien n'est enregistré et le log indique `Request security check failed`. Quand c'est le plugin qui refuse, il force un vrai `403`.
+
+**Vérification automatique :** `scripts/verify_phase1.sh`, section 7, avec 16 tests dont 11 ciblent P1 à P4 :
+- P1 : apostrophes, `' OR '1'='1`, `DROP TABLE` ;
+- P2 : XSS réfléchi, filtre d'entrée, HTML stocké ;
+- P3 : jeton présent, POST sans jeton, faux jeton, GET ;
+- P4 : cloisonnement entre alice et bob.
