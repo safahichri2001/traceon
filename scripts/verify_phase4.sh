@@ -60,7 +60,13 @@ check "échecs de connexion (401) visibles dans Loki ($N401 en 3 min, ≥ 5 atte
 echo "== Tempo (EF-09 : traces)"
 TRACE=$(docker logs --tail 20 "$P-nginx-1" 2>&1 | grep -o 'trace=[0-9a-f]\{32\}' | tail -n1 | cut -d= -f2)
 check "identifiant de trace dans les logs Nginx" [ -n "$TRACE" ]
-check "trace $TRACE retrouvée dans Tempo" sh -c "docker run --rm --network ${P}_mon-net $CURL_IMG -s -o /dev/null -w '%{http_code}' http://tempo:3200/api/traces/$TRACE | grep -qx 200"
+# Tempo rend une trace consultable après quelques secondes : jusqu'à 30 s d'attente
+trace_found() {
+  for i in 1 2 3 4 5 6; do
+    [ "$(incurl -o /dev/null -w '%{http_code}' "http://tempo:3200/api/traces/$TRACE")" = 200 ] && return 0; sleep 5
+  done; return 1
+}
+check "trace $TRACE retrouvée dans Tempo" trace_found
 
 echo "== Grafana"
 check "sources de données Prometheus, Loki, Tempo provisionnées" sh -c "curl -s -u admin:\$GRAFANA_ADMIN_PASSWORD http://127.0.0.1:3000/api/datasources | python -c \"import sys,json;n={d['uid'] for d in json.load(sys.stdin)};sys.exit(0 if {'prometheus','loki','tempo'}<=n else 1)\""
