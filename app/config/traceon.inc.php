@@ -13,3 +13,6 @@ $config['smtp_pass'] = '%p';
 // Journal du dialogue SMTP désactivé en fonctionnement normal (il contiendrait des extraits
 // des mails). Il sert seulement, ponctuellement, à prouver que l'envoi est authentifié.
 $config['smtp_debug'] = false;
+
+// --- Interface ---
+$config['language'] = 'fr_FR';

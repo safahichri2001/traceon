@@ -1,0 +1,23 @@
+/* traceon_demo : icône du bouton « Notes » (police d'icônes du thème Elastic) */
+#taskmenu a.notes:before {
+    content: "\f249"; /* note autocollante */
+}
+
+/* Mise en page simple de la page Notes */
+.traceon-notes {
+    max-width: 60rem;
+    padding: 1rem;
+}
+.traceon-notes .tn-box {
+    margin-bottom: 1.5rem;
+}
+.traceon-notes .tn-box label {
+    display: block;
+    margin: .5rem 0 .25rem;
+}
+.traceon-notes .tn-box button {
+    margin-top: .75rem;
+}
+.traceon-notes .tn-note {
+    white-space: pre-wrap;
+}

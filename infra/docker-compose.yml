@@ -69,10 +69,13 @@ services:
       ROUNDCUBEMAIL_SMTP_SERVER: greenmail      # SMTP : envoyer les mails
       ROUNDCUBEMAIL_SMTP_PORT: 3025
       ROUNDCUBEMAIL_SKIN: elastic
+      ROUNDCUBEMAIL_PLUGINS: archive,zipdownload,traceon_demo
       TZ: ${TZ}
     volumes:
       # Configuration Traceon (SMTP authentifié), incluse automatiquement par l'image
       - ../app/config/traceon.inc.php:/var/roundcube/config/traceon.inc.php:ro
+      # Notre plugin « Notes de contact »
+      - ../app/plugins/traceon_demo:/var/www/html/plugins/traceon_demo:ro
     networks:
       - app-net         # pour parler à Nginx et à la base
       - mail-net        # le seul service qui peut parler à GreenMail
