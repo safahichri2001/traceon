@@ -406,5 +406,6 @@ Relecture point par point du cahier des charges : trois écarts trouvés et corr
    - Branche `fix/xss` = `vuln/xss` + commit de correction : ❌ sur la faille, ✅ après la correction.
    - Une Pull Request `fix/xss` → `main` permet de vérifier le déclenchement sur PR (ZAP en mode baseline).
    - **Cette PR ne doit pas être fusionnée** : elle ferait entrer le commit de la faille dans l'historique de `main`.
+   - **Résultat (PR #1)** : commit de la faille `954880f` ❌, commit de correction `abafab6` ✅, « All checks have passed, 10 successful checks » (5 jobs déclenchés par le push + 5 par la Pull Request), « Files changed 0 » (la correction ramène exactement au code de `main`).
 
 Vérifications après ces ajouts : Phase 1 : 48 OK ; Phase 5 : 17 OK.
