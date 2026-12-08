@@ -187,3 +187,41 @@ Seuils calibrés sur un trafic normal mesuré avec k6. Le dashboard aura une ran
 - les phases passent de 0-7 à **0-6** (l'ancienne Phase 5 « IA » disparaît, les suivantes sont renumérotées) ;
 - le script de brute force contrôlé est rattaché à la Phase 4 (monitoring) ;
 - le dossier `ai/` est supprimé, et `verify_phase0.sh` ne le vérifie plus.
+
+### Étape 2 : le scan DAST ZAP en local
+
+**Fait :** `security/zap/zap_scan.sh active|baseline` (connexion d'alice, réinitialisation des notes, ZAP 2.17.1 dans `traceon_app-net`, résumé par niveau de risque). Détails du fonctionnement : `docs/architecture.md` § 3.
+
+**Mesures réelles** (images à jour, notes réinitialisées avant chaque scan) :
+
+| Scan | Durée | Requêtes vers Notes | POST d'enregistrement | Alertes High |
+|---|---|---|---|---|
+| Baseline `main` | 16-17 s | 3 | — | 0 |
+| Actif `main` | 3 min 13 s | 2 314 | 441 acceptés (302), 9 rejets CSRF | 0 (2 Medium, 2 Low) |
+| Actif `vuln/xss` | 3 min 10 s | 2 250 | 441 acceptés (302), 9 rejets CSRF | **XSS Reflected (40012)** sur `_search`, **XSS DOM (40026)** |
+| Actif `vuln/sqli` (première version) | 3 min 25 s | 2 300 | — | **0 : faux négatif** |
+| Actif `vuln/sqli` (avec affichage des erreurs SQL) | 3 min 23 s | 2 301 | 441 acceptés (302), 9 rejets CSRF | **SQL Injection - PostgreSQL (40018)**, attaque `'(`, preuve `syntax error at or near` |
+
+**Preuve que ZAP reconnaît `_token` :** pendant le scan actif, 441 POST sont acceptés (302, donc jeton valide) contre 9 rejetés. Si ZAP ne gérait pas le jeton, presque tous les POST seraient rejetés.
+
+**Faux négatif SQLi (gardé pour le tableau « faille × outil ») :**
+- la première version de `vuln/sqli` colle bien le terme dans le SQL, mais l'erreur PostgreSQL n'est jamais affichée et la condition `ILIKE` est entre parenthèses : les charges de ZAP (`' OR '1'='1`, `AND 1=1`/`AND 1=2`, attente) ne produisent ni message d'erreur ni différence de réponse exploitable ;
+- ZAP n'a donc rien trouvé, alors que l'injection existe (prouvée à l'étape 1 par `x') OR 1=1 --`) ;
+- décision : la branche affiche désormais aussi les erreurs SQL (seconde faille, CWE-209, commentée « erreur 2/2 »). ZAP la détecte alors par message d'erreur (40018) ;
+- **leçon :** un DAST ne voit que ce que l'application laisse paraître ; le SAST (Semgrep) voit le code. Les deux sont complémentaires.
+
+**Alertes High 20020 et mise à jour des images :**
+- le premier scan actif sur `main` a levé 2 alertes High, règle 20020 (« composant vulnérable ») : PHP 8.4.15 (`X-Powered-By`) et nginx 1.27.3 (`Server`). C'étaient de vraies versions avec des CVE corrigées depuis : mes images n'étaient pas à jour ;
+- correction : dernier correctif de chaque branche (Roundcube 1.6.22, nginx 1.30.8, PostgreSQL 16.16, GreenMail 2.1.17) ;
+- mesure 1, versions encore visibles : **0 High** (la mise à jour seule corrige) ;
+- mesure 2, avec `server_tokens off` et `expose_php = Off` : 0 High, et les alertes « fuite de version » (10036, 10037) disparaissent aussi ;
+- `verify_phase1.sh` : **48 OK, 0 ÉCHEC** après la mise à jour.
+
+**Problèmes et solutions :**
+- **Spider à 0 URL** : un contexte ZAP ignore les paramètres de l'URL (`?_task=notes`). Remplacé par un job `requestor` qui envoie les 3 requêtes de la page Notes.
+- **POST sans `Content-Type`** : PHP laissait `$_POST` vide, donc la vérification du jeton était sautée. En-tête ajouté dans le plan.
+- **`MSYS_NO_PATHCONV` global** : cassait `curl -o /dev/null` sous Git Bash (code 23). Limité à la commande `docker run`.
+- **Mots de passe dans les logs GreenMail** : l'image affichait sa ligne de commande (`-Dgreenmail.users=alice:<mot de passe>`). Corrigé par un `entrypoint` sans `echo`, et un test vérifie qu'aucun mot de passe n'apparaît dans les logs. Un affichage de débogage de ma part (`bash -x`) a aussi montré le mot de passe d'alice : **rotation** faite, et vérification que l'ancien n'apparaît plus ni dans le dépôt, ni dans l'historique git, ni dans les rapports, ni dans les logs.
+- **Tests dépendants de ce que ZAP laisse en base** (≈ 440 notes créées par scan) : `scripts/reset_notes.sh` vide la table et recrée 4 notes de test (3 pour alice, 1 pour bob). Il est appelé par `zap_scan.sh` avant chaque scan et par `verify_phase1.sh` ; il le sera aussi par `demo.sh` (Phase 6).
+
+**Ajout au plan (Phase 5) :** annotation Grafana à chaque exécution de la pipeline (commit, branche, décision, nombre de vulnérabilités) sur les graphes de latence, d'erreurs, de CPU et de RAM ; panneau de logs Loki filtré sur la page Notes.

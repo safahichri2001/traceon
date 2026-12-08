@@ -56,12 +56,35 @@ La règle « brute force » s'appuie sur un comportement vérifié en Phase 1 : 
 
 | Service | Image (version figée) | Rôle |
 |---|---|---|
-| `nginx` | `nginx:1.27.3-alpine-otel` | Point d'entrée unique, publié sur `127.0.0.1:8080`. Variante `-otel` : contient le module OpenTelemetry pour les traces (Phase 4). |
-| `roundcube` | `roundcube/roundcubemail:1.6.11-apache` | Le Webmail (interface web en PHP). Ne stocke pas les mails. |
-| `db` | `postgres:16.6-alpine` | Base de Roundcube : sessions, préférences, carnet d'adresses. |
-| `greenmail` | `greenmail/standalone:2.1.3` | Serveur mail de test : SMTP (envoi) et IMAP (lecture). |
+| `nginx` | `nginx:1.30.8-alpine-otel` | Point d'entrée unique, publié sur `127.0.0.1:8080`. Variante `-otel` : contient le module OpenTelemetry pour les traces (Phase 4). |
+| `roundcube` | `roundcube/roundcubemail:1.6.22-apache` | Le Webmail (interface web en PHP). Ne stocke pas les mails. |
+| `db` | `postgres:16.16-alpine` | Base de Roundcube : sessions, préférences, carnet d'adresses. |
+| `greenmail` | `greenmail/standalone:2.1.17` | Serveur mail de test : SMTP (envoi) et IMAP (lecture). |
 
 Comptes de test : `alice@traceon.local` et `bob@traceon.local`. Leurs mots de passe sont dans `.env`, qui n'est jamais commité.
+
+### Versions des images : derniers correctifs et versions masquées
+
+Chaque image reste figée (jamais `latest`), mais sur le **dernier correctif de sa branche** (même version majeure et mineure, donc pas de changement de comportement attendu). Raison : le scan ZAP a levé 2 alertes **High, règle 20020** (« composant dans une version vulnérable ») sur PHP et nginx, d'après les en-têtes `X-Powered-By` et `Server`. Ces versions avaient réellement des CVE corrigées depuis : la vraie correction est la mise à jour.
+
+**Défense en profondeur :** les versions ne sont plus annoncées.
+
+| Fichier | Réglage | Effet |
+|---|---|---|
+| `infra/nginx/default.conf` | `server_tokens off;` | L'en-tête `Server` vaut `nginx`, sans numéro. |
+| `app/config/php-traceon.ini` (monté dans `conf.d/zz-traceon.ini`) | `expose_php = Off` | Plus d'en-tête `X-Powered-By: PHP/…`. |
+
+Le masquage seul ne corrige rien : il retire seulement une information utile à un attaquant. C'est pourquoi la preuve a été faite en deux mesures (journal, Phase 2 étape 2) : d'abord versions visibles après mise à jour (0 High), puis masquage.
+
+### Mots de passe hors des logs
+
+L'image GreenMail affiche au démarrage sa ligne de commande complète, qui contient `-Dgreenmail.users=alice:<mot de passe>,…`. Traceon remplace donc son point d'entrée :
+
+```yaml
+entrypoint: ["sh", "-c", "exec java $$JAVA_OPTS $$GREENMAIL_OPTS -jar /home/greenmail/greenmail-standalone.jar"]
+```
+
+Même démarrage, sans l'`echo`. `verify_phase1.sh` vérifie qu'aucun mot de passe de `.env` n'apparaît dans les logs des conteneurs.
 
 ### Choix 1 : GreenMail comme serveur mail de test
 
@@ -93,19 +116,19 @@ Les données sont conservées dans le volume Docker `db-data`. Roundcube crée l
 | `-Dgreenmail.setup.test.smtp` / `.imap` | Uniquement SMTP (3025) et IMAP (3143), pas de POP3 ni de variantes TLS inutiles. |
 | `-Dgreenmail.users=alice:…,bob:…` | Seuls ces deux comptes existent. |
 | `-Dgreenmail.users.login=email` | L'identifiant est l'adresse complète (`alice@traceon.local`). |
-| (absence de `auth.disabled`) | Le mot de passe est vérifié : un mauvais mot de passe est refusé en IMAP, en SMTP et sur le formulaire web (HTTP 401). C'est nécessaire au scénario de brute force de la Phase 5. |
+| (absence de `auth.disabled`) | Le mot de passe est vérifié : un mauvais mot de passe est refusé en IMAP, en SMTP et sur le formulaire web (HTTP 401). C'est nécessaire au scénario de brute force (Phases 4 et 5). |
 | `-Dgreenmail.api.hostname=127.0.0.1` | L'API REST d'administration de GreenMail, qui permet notamment de créer des comptes, n'écoute qu'à l'intérieur de son conteneur. |
 
 ### Limite connue de GreenMail et mesures qui la neutralisent
 
-**La limite :** quand GreenMail 2.1.3 **reçoit** un mail pour une adresse inconnue, il crée automatiquement le compte correspondant, avec **l'adresse comme mot de passe**. Le log l'a confirmé :
+**La limite :** quand GreenMail **reçoit** un mail pour une adresse inconnue, il crée automatiquement le compte correspondant, avec **l'adresse comme mot de passe**. Le log l'a confirmé :
 
 ```
 Created user login intrus@traceon.local for address intrus@traceon.local with password ***
 because it didn't exist before.
 ```
 
-Ce comportement est codé en dur. Sur les 36 options reconnues par la version 2.1.3 (listées depuis le jar), aucune ne le désactive. De plus, GreenMail accepte l'envoi SMTP **sans** authentification : quiconque peut lui parler en SMTP peut donc créer un compte. Seul un mauvais mot de passe *présenté* est refusé.
+Ce comportement est codé en dur. Sur les 36 options reconnues par la version 2.1.3 (listées depuis le jar), aucune ne le désactive ; la version 2.1.17 n'en ajoute pas non plus. De plus, GreenMail accepte l'envoi SMTP **sans** authentification : quiconque peut lui parler en SMTP peut donc créer un compte. Seul un mauvais mot de passe *présenté* est refusé.
 
 **Les mesures qui la neutralisent :**
 
@@ -123,7 +146,7 @@ Ce comportement est codé en dur. Sur les 36 options reconnues par la version 2.
 **Risque résiduel :** une utilisatrice **déjà authentifiée** sur le Webmail peut envoyer un mail à une adresse `@traceon.local` inexistante et provoquer la création de ce compte. Ce risque est accepté :
 - il exige un compte valide ;
 - il est propre au serveur de **test** : un vrai serveur (Postfix + Dovecot) refuserait l'adresse inconnue ;
-- il ne concerne pas les scénarios de Traceon (le brute force de la Phase 5 vise le formulaire de connexion avec le compte d'alice).
+- il ne concerne pas les scénarios de Traceon (le brute force contrôlé (Phases 4 et 5) vise le formulaire de connexion avec le compte d'alice).
 
 **Vérification automatique :** `scripts/verify_phase1.sh`, section 2 « Segmentation réseau ».
 
@@ -182,3 +205,25 @@ Mesures complémentaires :
 - P2 : XSS réfléchi, filtre d'entrée, HTML stocké ;
 - P3 : jeton présent, POST sans jeton, faux jeton, GET ;
 - P4 : cloisonnement entre alice et bob.
+
+---
+
+## 3. DAST : le scan ZAP authentifié (Phase 2)
+
+**Outil :** OWASP ZAP (`zaproxy/zap-stable:2.17.1`), lancé par `security/zap/zap_scan.sh active|baseline`, dans le réseau `traceon_app-net` : il vise `http://nginx`, jamais Internet.
+
+**Déroulement :**
+1. le script se connecte en tant qu'alice avec `curl` et récupère le cookie de session Roundcube et le jeton `request_token` ;
+2. `scripts/reset_notes.sh` remet les notes dans un état connu (3 notes d'alice, 1 de bob) ;
+3. ZAP reçoit le cookie par `ZAP_AUTH_HEADER` / `ZAP_AUTH_HEADER_VALUE` (ajouté à chaque requête vers `nginx`) et le jeton par la variable `TRACEON_TOKEN`, substituée dans le plan ;
+4. ZAP suit un plan *Automation Framework* (`plan-active.yaml` ou `plan-baseline.yaml`).
+
+**Choix : pas de spider, un job `requestor`.** Toute l'application Roundcube passe par `/?_task=...`. Un contexte ZAP se définit par des expressions régulières sur l'URL **sans ses paramètres** : impossible de le limiter à la page Notes, et le spider explorait soit tout le Webmail, soit rien (0 URL). Le job `requestor` envoie exactement les 3 requêtes de la page Notes (affichage, recherche `_search`, enregistrement en POST avec `_token`), puis le scan actif attaque leurs paramètres. Résultat : environ 3 minutes au lieu d'un scan de tout Roundcube.
+
+**Jeton anti-CSRF :** `_token` fait partie de la liste anti-CSRF par défaut de ZAP. Le POST envoie `Content-Type: application/x-www-form-urlencoded` (sans lui, PHP ne remplit pas `$_POST` et la vérification du jeton serait contournée sans que ce soit une vraie attaque).
+
+| Mode | Utilisé pour | Contenu |
+|---|---|---|
+| `baseline` | autres PR | requêtes + analyse passive (en-têtes, cookies), environ 20 s |
+| `active` | `main` et `vuln/*` | requêtes + scan actif (XSS, SQLi…), seuil `medium`, 20 min maximum, environ 3 min mesurées |
+
