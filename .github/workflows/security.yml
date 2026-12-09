@@ -94,7 +94,8 @@ jobs:
           r() { openssl rand -hex 16; }
           { echo "COMPOSE_PROJECT_NAME=traceon"; echo "TZ=UTC"
             echo "GRAFANA_ADMIN_PASSWORD=$(r)"; echo "POSTGRES_PASSWORD=$(r)"
-            echo "ALICE_PASSWORD=$(r)"; echo "BOB_PASSWORD=$(r)"; echo "ALERTS_PASSWORD=$(r)"; } > .env
+            echo "ALICE_PASSWORD=$(r)"; echo "BOB_PASSWORD=$(r)"; echo "ALERTS_PASSWORD=$(r)"
+            echo "ROUNDCUBE_DES_KEY=$(openssl rand -hex 12)"; } > .env
       - name: Build et déploiement du Webmail (docker compose)
         run: |
           docker compose -f infra/docker-compose.yml --env-file .env up -d --build --wait nginx tempo

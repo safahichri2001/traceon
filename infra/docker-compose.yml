@@ -82,6 +82,10 @@ services:
       ROUNDCUBEMAIL_SMTP_PORT: 3025
       ROUNDCUBEMAIL_SKIN: elastic
       ROUNDCUBEMAIL_PLUGINS: archive,zipdownload,traceon_demo
+      # Clé de chiffrement du mot de passe IMAP stocké en session (24 caractères).
+      # Fixée ici : sinon l'image en génère une nouvelle à chaque recréation du conteneur
+      # et les sessions ouvertes échouent avec « Empty password ».
+      ROUNDCUBEMAIL_DES_KEY: ${ROUNDCUBE_DES_KEY:?}
       TZ: ${TZ}
     networks:
       - app-net         # pour parler à Nginx et à la base

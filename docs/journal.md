@@ -409,3 +409,16 @@ Relecture point par point du cahier des charges : trois écarts trouvés et corr
    - **Résultat (PR #1)** : commit de la faille `954880f` ❌, commit de correction `abafab6` ✅, « All checks have passed, 10 successful checks » (5 jobs déclenchés par le push + 5 par la Pull Request), « Files changed 0 » (la correction ramène exactement au code de `main`).
 
 Vérifications après ces ajouts : Phase 1 : 48 OK ; Phase 5 : 17 OK.
+
+## 2026-12-09 — Correctif : sessions Roundcube après recréation du conteneur
+
+**Problème constaté :** après la recréation du conteneur `roundcube` (passage temporaire sur les branches `vuln/*` pour montrer les attaques en direct), le Webmail ouvert affichait « Erreur de serveur : Empty password » et la boîte de réception restait vide.
+
+**Cause :** Roundcube garde le mot de passe IMAP dans la session, chiffré avec la clé `des_key`. L'image officielle génère cette clé **au hasard à chaque création du conteneur** si elle n'est pas fournie : l'ancienne session ne pouvait plus être déchiffrée.
+
+**Correction :**
+- `infra/docker-compose.yml` : `ROUNDCUBEMAIL_DES_KEY: ${ROUNDCUBE_DES_KEY:?}` (variable lue par le script de démarrage de l'image) ;
+- `.env.example` : `ROUNDCUBE_DES_KEY` (24 caractères) ; le vrai `.env` reçoit une clé aléatoire (`openssl rand -hex 12`), jamais commitée ;
+- `.github/workflows/security.yml` : le `.env` de test de la CI génère aussi cette clé.
+
+**Test :** connexion d'alice, liste de la boîte (2 mails) → recréation forcée du conteneur → **même session**, liste toujours OK (2 mails, aucune erreur « Empty password »). `verify_phase1.sh` : 48 OK, 0 ÉCHEC.
