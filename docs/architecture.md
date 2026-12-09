@@ -4,6 +4,89 @@ Ce document décrit l'architecture technique de Traceon et justifie les choix fa
 
 ---
 
+## Vue globale : une architecture commune aux trois blocs
+
+Les deux volets du sujet (sécurité applicative et supervision) ne sont pas deux projets séparés : ils partagent **le même dépôt, la même image du Webmail, le même `docker-compose.yml` et le même Grafana**.
+
+```
+ BLOC 1 — CODE ET CI/CD (GitHub Actions, à chaque commit, Pull Request et push sur main)
+ ┌───────────────────────────────────────────────────────────────────────────────────────────┐
+ │ git push ─► 1. Gitleaks ─► 2. Semgrep ─► 3. build image + Trivy ─► 4. déploiement test + ZAP │
+ │              (secrets)      (SAST)        (SCA, image Docker)       (DAST)                  │
+ │                                                     │                                       │
+ │                       5. aggregate.py + policy.yaml ◄┘  → rapport, décision block/warn/pass  │
+ └───────────────┬───────────────────────────────────────────────┬───────────────────────────┘
+                 │ même image traceon-webmail,                   │ décision et vulnérabilités :
+                 │ même docker-compose.yml                       │ métriques (.prom) + annotations
+                 ▼                                               ▼
+ BLOC 2 — WEBMAIL EN TEST (docker compose)          BLOC 3 — ANALYSE ET ALERTING
+ ┌──────────────────────────────────────┐          ┌─────────────────────────────────────────┐
+ │ navigateur / k6 / brute force        │          │ Prometheus ◄─ node-exporter, cAdvisor,   │
+ │        │ 127.0.0.1:8080              │ métriques│              nginx-exporter, blackbox,   │
+ │        ▼                             │─────────►│              Alloy (latence, codes HTTP) │
+ │      Nginx ──► Roundcube ──► PostgreSQL│  logs   │ Loki       ◄─ Alloy (logs des conteneurs)│
+ │      (OTel)       │                  │─────────►│ Tempo      ◄─ Nginx (traces OTLP)        │
+ │                   └──► GreenMail     │  traces  │                    │                      │
+ │                        (IMAP/SMTP)   │─────────►│ Grafana : dashboard (sécurité,          │
+ └──────────────────────────────────────┘          │ disponibilité, performance, anomalies)   │
+                 ▲                                  │ + 6 règles d'alerte ─► mail à alice     │
+                 └──────────────── via GreenMail ◄──┴─────────────────────────────────────────┘
+```
+
+**Les liens entre les blocs :**
+1. **Bloc 1 → Bloc 2** : la pipeline construit l'image `traceon-webmail` (Trivy l'analyse), puis la déploie avec le **même** `infra/docker-compose.yml` qu'en local pour que ZAP l'attaque. Ce qui est testé est ce qui tourne.
+2. **Bloc 1 → Bloc 3** : le résultat de chaque exécution arrive dans Grafana : métriques `traceon_vulnerabilities` et `traceon_pipeline_decision` (fichier `.prom` lu par node-exporter), et une **annotation** par exécution (commit, branche, décision, nombre de vulnérabilités) sur les graphes de latence, d'erreurs, de CPU et de RAM. On corrèle ainsi un changement de code avec son effet en exécution.
+3. **Bloc 2 → Bloc 3** : Nginx, porte d'entrée unique, produit les logs (avec temps de réponse `rt=` et identifiant `trace=`), les traces et les compteurs ; les exporters mesurent CPU et RAM.
+4. **Bloc 3 → Bloc 2** : les alertes repartent par mail dans le Webmail lui-même (boîte d'alice).
+
+## Couverture du cahier des charges
+
+### Besoins fonctionnels
+
+| Exigence | Réalisation | Fichiers | Preuve |
+|---|---|---|---|
+| EF-01 Intégration au dépôt Git | Workflow déclenché sur push (toutes branches, dont main) et Pull Request | `.github/workflows/security.yml` | Onglet Actions ; PR #1 (`fix/xss`) |
+| EF-02 SAST | Semgrep : 4 règles maison + `p/php` + `p/owasp-top-ten` | `security/semgrep/traceon.yml` | `vuln/xss`, `vuln/sqli`, `vuln/csrf` détectées (journal, tableau « faille × outil ») |
+| EF-03 SCA | Trivy sur `app/` (dépendances) et sur les images (notre image + nginx) | workflow, job 3 | `vuln/dependency` : PHPMailer 6.4.0, 1 critique + 2 hautes |
+| EF-04 Secrets | Gitleaks sur tout l'historique de la branche | workflow, job 1 ; `.gitleaksignore` | `vuln/secret` bloquée |
+| EF-05 DAST | OWASP ZAP authentifié (alice), actif sur main et `vuln/*`, baseline sur les PR | `security/zap/` | `vuln/xss` : 2 alertes hautes ; `vuln/sqli` : injection détectée |
+| EF-06 Gestion des vulnérabilités | Fusion des 5 formats, normalisation, classement par sévérité, rapport Markdown | `security/aggregate.py` (+ 8 tests pytest) | `security-report.md` dans le résumé de chaque exécution |
+| EF-07 Règles de décision | block si critique/haute ou secret, warn si moyenne, images de base en warn | `security/policy.yaml` | `vuln/*` ❌, `main` et `fix/xss` ✅ |
+| EF-08 Supervision de l'infrastructure | CPU, RAM de la machine et de chaque conteneur | node-exporter, cAdvisor, `infra/prometheus/` | Rangée Performance ; k6 forte : CPU ≈ 45-50 % |
+| EF-09 Monitoring applicatif | Temps de réponse (p50/p95), codes HTTP, disponibilité, traces | `infra/alloy/`, `infra/nginx/`, `infra/tempo/`, `infra/blackbox/` | p95 mesuré sous k6 ; trace Nginx dans Tempo |
+| EF-10 Centralisation des logs | Logs de tous les conteneurs, dont Nginx et Roundcube | `infra/alloy/config.alloy`, `infra/loki/` | 401 du brute force visibles dans Loki |
+| EF-11 Tableaux de bord | Un dashboard, 4 rangées : Sécurité, Disponibilité, Performance, Anomalies et incidents | `infra/grafana/dashboards/traceon.json` | Grafana, dashboard « Traceon » |
+| EF-12 Alerting | 6 règles (latence p95, 5xx, CPU, RAM, brute force, indisponibilité) → mail | `infra/grafana/provisioning/alerting/alerting.yml` | Mails reçus : CPU (FIRING puis RESOLVED), brute force, indisponibilité |
+
+### Scénario de validation (10 étapes)
+
+| Étape | Où | Commande ou écran |
+|---|---|---|
+| 1-2. Introduire une vulnérabilité, commit | Branches `vuln/*` (ex. `vuln/xss`) | `scripts/demo.sh` |
+| 3. Déclenchement automatique | GitHub Actions | Onglet Actions |
+| 4. SAST | Job 2 (Semgrep) | Log du job |
+| 5. Détection et classification | Job 5 (`aggregate.py`) | Tableau par sévérité du rapport |
+| 6. Rapport et blocage | Job 5 (`policy.yaml`) | « ⛔ BLOQUÉ », exécution ❌ |
+| 7. Déploiement en test | Job 4 (docker compose) ; en local `make up` | Webmail sur 127.0.0.1:8080 |
+| 8. DAST avec ZAP | Job 4 ; en local `scripts/pipeline_local.sh --zap` | Rapport `zap` en artefact |
+| 9. Charge k6 | `make load` (normale), `make load-heavy` (forte) | Résumé k6 |
+| 10. CPU, RAM, temps de réponse dans Grafana | Dashboard « Traceon », rangée Performance | Graphes + alerte CPU par mail |
+
+### Livrables
+
+| Livrable | Où |
+|---|---|
+| 1. Architecture technique et justification | Ce document (vue globale, puis choix justifiés par section) |
+| 2. Configuration des pipelines et intégration des outils | `.github/workflows/security.yml`, `scripts/pipeline_local.sh` |
+| 3. Configuration SAST, DAST, SCA, Secret Scanning | `security/semgrep/`, `security/zap/`, Trivy dans le workflow, `.gitleaksignore`, `security/policy.yaml` |
+| 4. Collecteurs, métriques, logs et traces | `infra/prometheus/`, `infra/alloy/`, `infra/loki/`, `infra/tempo/`, `infra/blackbox/`, `infra/nginx/` |
+| 5. Tableaux de bord sécurité, disponibilité, performances | `infra/grafana/dashboards/traceon.json` |
+| 6. Règles de déclenchement et notifications | `infra/grafana/provisioning/alerting/alerting.yml` ; mails dans la boîte d'alice |
+| 7. Documentation (architecture, choix, configurations, résultats) | Ce document, `docs/journal.md` (résultats mesurés, tableau « faille × outil »), `README.md` |
+| 8. Présentation pratique des scénarios | `scripts/demo.sh` (scénario complet) ; vérifications `scripts/verify_phase0.sh` à `verify_phase5.sh` |
+
+---
+
 ## 0. Choix de périmètre : détection des anomalies par des règles, sans IA
 
 **Décision (2026-12-08) :** la partie IA prévue au départ est **retirée**. Il s'agissait d'un service Python qui calculait un score d'anomalie avec un modèle Isolation Forest, entraîné sur les métriques Prometheus.
